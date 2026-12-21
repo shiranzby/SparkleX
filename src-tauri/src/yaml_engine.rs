@@ -1649,7 +1649,7 @@ pub fn build_runtime_yaml_with_extensions(
             pm.insert(s("type"), s("socks5"));
             pm.insert(s("server"), s("127.0.0.1"));
             pm.insert(s("port"), Value::Number(rb.relay_port.into()));
-            pm.insert(s("udp"), Value::Bool(false));
+            pm.insert(s("udp"), Value::Bool(true));
             proxies.push(Value::Mapping(pm));
             if let Some(up_port) = rb.upstream_port {
                 let mut lm = Mapping::new();

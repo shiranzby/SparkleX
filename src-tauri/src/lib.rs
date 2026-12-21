@@ -14,6 +14,7 @@ pub mod overlay_mesh;
 pub mod probe_worker;
 pub mod proxy_pool;
 pub mod rate_limiter;
+pub mod socks5_udp;
 pub mod startup;
 pub mod storage;
 pub mod sysproxy;
