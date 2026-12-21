@@ -1,0 +1,1185 @@
+use chrono::Utc;
+use sparklex_lib::backup_webdav::{build_backup_bundle, FullBackupBundle};
+use sparklex_lib::commands::{
+    activate_profile_in_dir, evaluate_node_monitor_switch_in_dir, get_proxies_snapshot_in_dir,
+    restore_backup_with_rollback_in_dir, save_app_rule_in_dir, save_chain_in_dir,
+    save_link_aggregation_config_in_dir, save_node_monitor_config_in_dir,
+    save_overlay_mesh_config_in_dir, save_proxy_pool_in_dir, save_settings_in_dir,
+    select_proxy_in_dir, start_core_in_dir, start_proxy_pool_engine_in_dir, stop_core_in_dir,
+    AppState,
+};
+use sparklex_lib::config_guard::validate_with_mihomo_binary_async;
+use sparklex_lib::mihomo::{select_proxy_node, test_proxy_delay};
+use sparklex_lib::models::{
+    AppProxyRule, AppSettings, ChainedProxyRule, LinkAggregationConfig, LinkAggregationLeg,
+    MatchKind, OverlayMeshConfig, ProfileMeta, ProxyPoolConfig, ProxyPoolEntry,
+    RouteTarget, WebDavConfig,
+};
+use sparklex_lib::multipath_mux::MultipathMuxManager;
+use sparklex_lib::node_monitor::{MonitorPolicy, MonitorTargetConfig, NodeMonitorConfig};
+use sparklex_lib::overlay_mesh::OVERLAY_OUTBOUND_NAME;
+use sparklex_lib::storage::{
+    atomic_write_str, ensure_dirs, is_live_app_dir, load_group_selections, load_settings,
+    runtime_config_path, safe_profile_yaml_path, save_profile_store, save_settings,
+};
+use sparklex_lib::toolbox::{execute_safe_repair, rollback_repair_snapshot};
+use sparklex_lib::yaml_engine::build_runtime_yaml_with_extensions;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdTcpListener};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+fn real_mihomo_bin() -> String {
+    if let Ok(raw) = std::env::var("SPARKLEX_MIHOMO_BIN") {
+        let p = PathBuf::from(raw.trim());
+        if p.is_file() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(local).join("SparkleX").join("bin").join("mihomo.exe");
+        if p.is_file() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let p = dir.join("mihomo.exe");
+            if p.is_file() {
+                return p.to_string_lossy().to_string();
+            }
+        }
+    }
+    panic!("未找到用于隔离集成测试的 mihomo.exe，请设置环境变量 SPARKLEX_MIHOMO_BIN 指向有效内核文件");
+}
+
+fn alloc_high_port(avoid: &HashSet<u16>) -> u16 {
+    const RESERVED: &[u16] = &[7890, 7891, 7897, 17890, 17897];
+    let seed = (Uuid::new_v4().as_u128() % 15000) as u16;
+    for offset in 0..15000u16 {
+        let port = 25000 + ((seed + offset) % 15000);
+        if RESERVED.contains(&port) || avoid.contains(&port) {
+            continue;
+        }
+        if StdTcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("无法在 25000..=39999 分配空闲回环端口");
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HostSnapshot {
+    internet_settings: String,
+    run_sparklex: String,
+    port_7890_owners: Vec<String>,
+    live_dir_entries: BTreeMap<String, (u64, u64)>,
+}
+
+fn query_reg_value(key: &str, value_name: Option<&str>) -> String {
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", key]);
+    if let Some(name) = value_name {
+        cmd.args(["/v", name]);
+    }
+    match cmd.output() {
+        Ok(out) => format!(
+            "exit={}\n{}\n{}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(e) => format!("err={}", e),
+    }
+}
+
+fn query_port_7890_owners() -> Vec<String> {
+    let out = match Command::new("netstat").args(["-ano", "-p", "tcp"]).output() {
+        Ok(o) => o,
+        Err(_) => return vec![],
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut owners: Vec<String> = text
+        .lines()
+        .filter(|line| line.contains("LISTENING") && line.contains(":7890 "))
+        .map(|line| {
+            line.split_whitespace()
+                .last()
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    owners.sort();
+    owners.dedup();
+    owners
+}
+
+fn snapshot_dir_recursive(root: &Path, dir: &Path, map: &mut BTreeMap<String, (u64, u64)>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+        if let Ok(meta) = entry.metadata() {
+            let secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if meta.is_dir() {
+                map.insert(format!("{}/", rel), (0, secs));
+                snapshot_dir_recursive(root, &path, map);
+            } else {
+                map.insert(rel, (meta.len(), secs));
+            }
+        }
+    }
+}
+
+fn snapshot_live_dir() -> BTreeMap<String, (u64, u64)> {
+    let mut map = BTreeMap::new();
+    let Ok(local) = std::env::var("LOCALAPPDATA") else {
+        return map;
+    };
+    let live = PathBuf::from(local).join("SparkleX");
+    snapshot_dir_recursive(&live, &live, &mut map);
+    map
+}
+
+fn snapshot_host() -> HostSnapshot {
+    let inet = format!(
+        "{}|{}|{}",
+        query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            Some("ProxyEnable")
+        ),
+        query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            Some("ProxyServer")
+        ),
+        query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            Some("AutoConfigURL")
+        )
+    );
+    let run_key = query_reg_value(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        Some("SparkleX"),
+    );
+    HostSnapshot {
+        internet_settings: inet,
+        run_sparklex: run_key,
+        port_7890_owners: query_port_7890_owners(),
+        live_dir_entries: snapshot_live_dir(),
+    }
+}
+
+fn find_orphan_mihomo_in_dir(tmp_dir: &Path) -> Vec<String> {
+    let needle = tmp_dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_lowercase();
+    let script = "Get-Process mihomo -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.Id)|$($_.Path)\" }";
+    let Ok(out) = Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
+        .output()
+    else {
+        return vec![];
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.to_lowercase().contains(&needle) {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+struct IsolatedHostGuard {
+    tmp_dir: PathBuf,
+    state: AppState,
+    before: HostSnapshot,
+}
+
+impl IsolatedHostGuard {
+    fn new(tag: &str) -> Self {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sparklex-it-{}-{}",
+            tag,
+            Uuid::new_v4().simple()
+        ));
+        ensure_dirs(&tmp_dir).unwrap();
+        let state = AppState::for_dir(&tmp_dir);
+        Self {
+            tmp_dir,
+            state,
+            before: snapshot_host(),
+        }
+    }
+
+    fn base(&self) -> &Path {
+        &self.tmp_dir
+    }
+}
+
+impl Drop for IsolatedHostGuard {
+    fn drop(&mut self) {
+        self.state.overlay_mesh.stop();
+        self.state.multipath_mux.stop();
+        self.state.rate_limiter.stop_all();
+        self.state.probe_worker.stop();
+        let _ = self.state.mihomo.stop();
+        let orphans = find_orphan_mihomo_in_dir(&self.tmp_dir);
+        let after = snapshot_host();
+        let _ = fs::remove_dir_all(&self.tmp_dir);
+        if !std::thread::panicking() {
+            assert!(
+                orphans.is_empty(),
+                "检测到隔离目录残留 mihomo 进程: {:?}",
+                orphans
+            );
+            assert_eq!(
+                self.before.internet_settings, after.internet_settings,
+                "宿主机 Internet Settings 被意外修改！"
+            );
+            assert_eq!(
+                self.before.run_sparklex, after.run_sparklex,
+                "宿主机 HKCU\\Run\\SparkleX 被意外修改！"
+            );
+            assert_eq!(
+                self.before.port_7890_owners, after.port_7890_owners,
+                "宿主机 :7890 监听归属发生漂移！"
+            );
+            assert_eq!(
+                self.before.live_dir_entries, after.live_dir_entries,
+                "宿主机 %LOCALAPPDATA%\\SparkleX 被意外修改！"
+            );
+        }
+    }
+}
+
+struct LoopbackServerHandle {
+    port: u16,
+    hits: Arc<AtomicUsize>,
+    shutdown: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for LoopbackServerHandle {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+async fn spawn_http_echo_server() -> LoopbackServerHandle {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_cl = hits.clone();
+    let (tx, mut rx) = oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut sock, _)) = accepted else { break };
+                    let hits_req = hits_cl.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        hits_req.fetch_add(1, Ordering::SeqCst);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = req.lines().next().unwrap_or("");
+                        let resp = if first_line.contains("/generate_204") {
+                            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                        } else {
+                            let body = "sparklex-loopback-ok";
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        };
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    });
+                }
+            }
+        }
+    });
+
+    LoopbackServerHandle {
+        port,
+        hits,
+        shutdown: Some(tx),
+    }
+}
+
+async fn spawn_socks5_stub() -> LoopbackServerHandle {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_cl = hits.clone();
+    let (tx, mut rx) = oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut sock, _)) = accepted else { break };
+                    let hits_conn = hits_cl.clone();
+                    tokio::spawn(async move {
+                        let mut hdr = [0u8; 2];
+                        if sock.read_exact(&mut hdr).await.is_err() || hdr[0] != 0x05 {
+                            return;
+                        }
+                        let mut methods = vec![0u8; hdr[1] as usize];
+                        if sock.read_exact(&mut methods).await.is_err() {
+                            return;
+                        }
+                        if sock.write_all(&[0x05, 0x00]).await.is_err() {
+                            return;
+                        }
+                        let mut req_hdr = [0u8; 4];
+                        if sock.read_exact(&mut req_hdr).await.is_err() || req_hdr[1] != 0x01 {
+                            return;
+                        }
+                        let target_addr = match req_hdr[3] {
+                            0x01 => {
+                                let mut ip = [0u8; 4];
+                                if sock.read_exact(&mut ip).await.is_err() {
+                                    return;
+                                }
+                                let mut p = [0u8; 2];
+                                if sock.read_exact(&mut p).await.is_err() {
+                                    return;
+                                }
+                                SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), u16::from_be_bytes(p))
+                                    .to_string()
+                            }
+                            0x03 => {
+                                let mut len = [0u8; 1];
+                                if sock.read_exact(&mut len).await.is_err() {
+                                    return;
+                                }
+                                let mut host = vec![0u8; len[0] as usize];
+                                if sock.read_exact(&mut host).await.is_err() {
+                                    return;
+                                }
+                                let mut p = [0u8; 2];
+                                if sock.read_exact(&mut p).await.is_err() {
+                                    return;
+                                }
+                                let host = String::from_utf8_lossy(&host);
+                                let rewritten = if host.eq_ignore_ascii_case("echo.sparklex.test") {
+                                    "127.0.0.1"
+                                } else {
+                                    host.as_ref()
+                                };
+                                format!(
+                                    "{}:{}",
+                                    rewritten,
+                                    u16::from_be_bytes(p)
+                                )
+                            }
+                            0x04 => {
+                                let mut ip = [0u8; 16];
+                                if sock.read_exact(&mut ip).await.is_err() {
+                                    return;
+                                }
+                                let mut p = [0u8; 2];
+                                if sock.read_exact(&mut p).await.is_err() {
+                                    return;
+                                }
+                                SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), u16::from_be_bytes(p))
+                                    .to_string()
+                            }
+                            _ => return,
+                        };
+                        match TcpStream::connect(&target_addr).await {
+                            Ok(mut upstream) => {
+                                hits_conn.fetch_add(1, Ordering::SeqCst);
+                                let reply = [0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+                                if sock.write_all(&reply).await.is_err() {
+                                    return;
+                                }
+                                let _ = copy_bidirectional(&mut sock, &mut upstream).await;
+                            }
+                            Err(_) => {
+                                let reply = [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+                                let _ = sock.write_all(&reply).await;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    });
+
+    LoopbackServerHandle {
+        port,
+        hits,
+        shutdown: Some(tx),
+    }
+}
+
+fn seed_profile(base: &Path, id: &str, name: &str, yaml: &str) {
+    atomic_write_str(&safe_profile_yaml_path(base, id).unwrap(), yaml).unwrap();
+    let mut store = sparklex_lib::storage::load_profile_store(base);
+    store.profiles.retain(|p| p.id != id);
+    store.profiles.push(ProfileMeta {
+        id: id.to_string(),
+        name: name.to_string(),
+        url: None,
+        updated_at: Utc::now().to_rfc3339(),
+        proxy_count: 2,
+        group_count: 2,
+        chained_count: 0,
+        rule_count: 2,
+        provider_count: 0,
+        upload_bytes: None,
+        download_bytes: None,
+        total_bytes: None,
+        expire_ts: None,
+        ..Default::default()
+    });
+    if store.active_id.is_none() {
+        store.active_id = Some(id.to_string());
+    }
+    save_profile_store(base, &store).unwrap();
+}
+
+fn make_base_settings(mixed_port: u16, ctrl_port: u16, _echo_port: u16) -> AppSettings {
+    let mut s = AppSettings::default();
+    s.mixed_port = mixed_port;
+    s.controller_port = ctrl_port;
+    s.controller_secret = "it-isolated-secret".to_string();
+    s.system_proxy_enabled = false;
+    s.tun_enabled = false;
+    s.launch_at_login = false;
+    s.delay_test_url = "https://www.gstatic.com/generate_204".to_string();
+    s.mihomo_path = Some(real_mihomo_bin());
+    s
+}
+
+#[tokio::test]
+async fn it_01_shiran_profile_quick_switch_hot_reload_and_tolerant_profile_switch() {
+    let guard = IsolatedHostGuard::new("it01");
+    let base = guard.base();
+    let state = &guard.state;
+
+    let node_a = spawn_socks5_stub().await;
+    let node_b = spawn_socks5_stub().await;
+    let echo = spawn_http_echo_server().await;
+
+    let mut used = HashSet::new();
+    let mixed_port = alloc_high_port(&used);
+    used.insert(mixed_port);
+    let ctrl_port = alloc_high_port(&used);
+
+    let settings = make_base_settings(mixed_port, ctrl_port, echo.port);
+    save_settings(base, &settings).unwrap();
+
+    let yaml_a = format!(
+        r#"
+proxies:
+  - name: "剩余流量：853G"
+    type: direct
+  - name: "NODE-A"
+    type: socks5
+    server: 127.0.0.1
+    port: {pa}
+  - name: "NODE-B"
+    type: socks5
+    server: 127.0.0.1
+    port: {pb}
+proxy-groups:
+  - name: "账号信息"
+    type: select
+    proxies:
+      - "剩余流量：853G"
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "NODE-A"
+      - "NODE-B"
+  - name: "自有VPS"
+    type: select
+    proxies:
+      - "NODE-A"
+      - "NODE-B"
+rules:
+  - MATCH,PROXY
+"#,
+        pa = node_a.port,
+        pb = node_b.port
+    );
+    let yaml_b = format!(
+        r#"
+proxies:
+  - name: "ALT-NODE"
+    type: socks5
+    server: 127.0.0.1
+    port: {pa}
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "ALT-NODE"
+rules:
+  - MATCH,PROXY
+"#,
+        pa = node_a.port
+    );
+    seed_profile(base, "p-shiran", "Shiran-Like", &yaml_a);
+    seed_profile(base, "p-alt", "Profile-B", &yaml_b);
+
+    // Add chain referencing NODE-B (missing in Profile B)
+    save_chain_in_dir(
+        base,
+        ChainedProxyRule {
+            id: "c-ab".into(),
+            name: "A->B".into(),
+            dialer_proxy: "NODE-A".into(),
+            landing_node: "NODE-B".into(),
+            enabled: true,
+            note: "multi-profile chain".into(),
+            ..Default::default()
+        },
+        state,
+    )
+    .await
+    .unwrap();
+
+    let started = start_core_in_dir(base, state).await.unwrap();
+    assert!(started.running);
+
+    // Select NODE-B in PROXY and verify persistence across hot-reload & stop/start
+    select_proxy_in_dir(base, "PROXY", "NODE-B", state)
+        .await
+        .unwrap();
+    assert_eq!(
+        load_group_selections(base).get("PROXY").map(String::as_str),
+        Some("NODE-B")
+    );
+
+    // Hot-reload via DNS mode change
+    let mut reloaded = load_settings(base);
+    reloaded.dns_enhanced_mode = "fake-ip".into();
+    save_settings_in_dir(base, reloaded, state).await.unwrap();
+    let snap_after_reload = get_proxies_snapshot_in_dir(base, state).await.unwrap();
+    let proxy_group = snap_after_reload
+        .groups
+        .iter()
+        .find(|g| g.name == "PROXY")
+        .unwrap();
+    assert_eq!(
+        proxy_group.now, "NODE-B",
+        "hot-reload must replay saved group selection without snap-back"
+    );
+
+    // Stop / Start replay
+    stop_core_in_dir(base, state).await.unwrap();
+    start_core_in_dir(base, state).await.unwrap();
+    let snap_after_restart = get_proxies_snapshot_in_dir(base, state).await.unwrap();
+    assert_eq!(
+        snap_after_restart
+            .groups
+            .iter()
+            .find(|g| g.name == "PROXY")
+            .unwrap()
+            .now,
+        "NODE-B"
+    );
+
+    // Switch to Profile B (NODE-B does NOT exist -> must tolerate missing chain & clear selections)
+    activate_profile_in_dir(base, "p-alt", state).await.unwrap();
+    assert!(
+        load_group_selections(base).is_empty(),
+        "activating another profile must clear stale group-selections.json"
+    );
+    let snap_b = get_proxies_snapshot_in_dir(base, state).await.unwrap();
+    assert!(snap_b.core_running);
+    assert!(snap_b.groups.iter().any(|g| g.name == "PROXY"));
+}
+
+#[tokio::test]
+async fn it_02_app_proxy_group_follow_vs_node_lock_modes_dns_and_ui_fast_path() {
+    let guard = IsolatedHostGuard::new("it02");
+    let base = guard.base();
+    let state = &guard.state;
+
+    let node_a = spawn_socks5_stub().await;
+    let node_b = spawn_socks5_stub().await;
+    let echo = spawn_http_echo_server().await;
+
+    let mut used = HashSet::new();
+    let mixed_port = alloc_high_port(&used);
+    used.insert(mixed_port);
+    let ctrl_port = alloc_high_port(&used);
+
+    let settings = make_base_settings(mixed_port, ctrl_port, echo.port);
+    save_settings(base, &settings).unwrap();
+
+    let yaml = format!(
+        r#"
+proxies:
+  - name: "剩余流量：853G"
+    type: direct
+  - name: "NODE-A"
+    type: socks5
+    server: 127.0.0.1
+    port: {pa}
+  - name: "NODE-B"
+    type: socks5
+    server: 127.0.0.1
+    port: {pb}
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "NODE-A"
+      - "NODE-B"
+rules:
+  - DOMAIN,echo.sparklex.test,PROXY
+  - MATCH,PROXY
+"#,
+        pa = node_a.port,
+        pb = node_b.port
+    );
+    seed_profile(base, "p-it02", "Route-Test", &yaml);
+
+    // AppProxy rule: Group follow + locked node + Windows PROCESS-PATH backslash normalization
+    save_app_rule_in_dir(
+        base,
+        AppProxyRule {
+            id: "r-follow".into(),
+            name: "FollowApp".into(),
+            enabled: true,
+            match_kind: MatchKind::ProcessName,
+            match_value: "follow.exe".into(),
+            target: RouteTarget::ProxyGroup {
+                group: "PROXY".into(),
+            },
+            ..Default::default()
+        },
+        state,
+    )
+    .await
+    .unwrap();
+    save_app_rule_in_dir(
+        base,
+        AppProxyRule {
+            id: "r-lock".into(),
+            name: "LockedApp".into(),
+            enabled: true,
+            match_kind: MatchKind::ExePath,
+            match_value: "locked.exe".into(),
+            exe_path: Some(r"C:\Apps\Locked\locked.exe".into()),
+            target: RouteTarget::ProxyNode {
+                group: "PROXY".into(),
+                node: "NODE-B".into(),
+            },
+            ..Default::default()
+        },
+        state,
+    )
+    .await
+    .unwrap();
+
+    let rt_yaml = fs::read_to_string(runtime_config_path(base)).unwrap();
+    assert!(
+        rt_yaml.contains("PROCESS-NAME,follow.exe,PROXY"),
+        "expected ProxyGroup rule in runtime YAML"
+    );
+    assert!(
+        rt_yaml.contains(r"PROCESS-PATH,C:\Apps\Locked\locked.exe,NODE-B"),
+        "expected normalized Windows PROCESS-PATH locked-node rule in runtime YAML"
+    );
+
+    let started = start_core_in_dir(base, state).await.unwrap();
+    let initial_pid = started.pid;
+    assert!(started.running);
+
+    let proxy_url = format!("http://127.0.0.1:{}", mixed_port);
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
+        .timeout(Duration::from_secs(6))
+        .build()
+        .unwrap();
+    let echo_proxy_url = format!("http://echo.sparklex.test:{}/echo", echo.port);
+    let echo_direct_url = format!("http://127.0.0.1:{}/echo", echo.port);
+
+    // 1. Switch PROXY -> NODE-A, confirm HTTP flows through NODE-A
+    select_proxy_in_dir(base, "PROXY", "NODE-A", state)
+        .await
+        .unwrap();
+    let before_a = node_a.hits.load(Ordering::SeqCst);
+    let resp_a = client.get(&echo_proxy_url).send().await.unwrap();
+    assert_eq!(resp_a.status().as_u16(), 200);
+    assert!(
+        node_a.hits.load(Ordering::SeqCst) > before_a,
+        "expected proxied loopback request to traverse NODE-A"
+    );
+
+    // 2. Switch mode -> global -> NODE-B
+    let mut s_global = load_settings(base);
+    s_global.proxy_mode = "global".into();
+    save_settings_in_dir(base, s_global, state).await.unwrap();
+    select_proxy_node(&state.mihomo.http_client, &load_settings(base), "GLOBAL", "NODE-B")
+        .await
+        .unwrap();
+    let before_b = node_b.hits.load(Ordering::SeqCst);
+    let resp_b = client.get(&echo_proxy_url).send().await.unwrap();
+    assert_eq!(resp_b.status().as_u16(), 200);
+    assert!(
+        node_b.hits.load(Ordering::SeqCst) > before_b,
+        "expected global-mode request to traverse NODE-B"
+    );
+
+    // 3. Switch mode -> direct (neither SOCKS5 stub increases)
+    let mut s_direct = load_settings(base);
+    s_direct.proxy_mode = "direct".into();
+    save_settings_in_dir(base, s_direct, state).await.unwrap();
+    let a_snap = node_a.hits.load(Ordering::SeqCst);
+    let b_snap = node_b.hits.load(Ordering::SeqCst);
+    let resp_d = client.get(&echo_direct_url).send().await.unwrap();
+    assert_eq!(resp_d.status().as_u16(), 200);
+    assert_eq!(node_a.hits.load(Ordering::SeqCst), a_snap);
+    assert_eq!(node_b.hits.load(Ordering::SeqCst), b_snap);
+
+    // 4. DNS enhanced mode switch (redir-host <-> fake-ip)
+    let mut s_dns = load_settings(base);
+    s_dns.proxy_mode = "rule".into();
+    s_dns.dns_enhanced_mode = "fake-ip".into();
+    save_settings_in_dir(base, s_dns, state).await.unwrap();
+    assert!(fs::read_to_string(runtime_config_path(base))
+        .unwrap()
+        .contains("enhanced-mode: fake-ip"));
+
+    // 5. UI-only settings fast path must NOT rewrite runtime YAML or restart core
+    let mtime_before = fs::metadata(runtime_config_path(base))
+        .unwrap()
+        .modified()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let mut s_ui = load_settings(base);
+    s_ui.brand_name = "SparkleX-FastPath".into();
+    s_ui.advanced.ui_scale_pct = 110;
+    s_ui.advanced.dashboard_quick_group = "PROXY".into();
+    save_settings_in_dir(base, s_ui, state).await.unwrap();
+    let mtime_after = fs::metadata(runtime_config_path(base))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let pid_after = state.mihomo.status(base, &load_settings(base)).pid;
+    assert_eq!(mtime_before, mtime_after, "UI-only settings save must skip runtime YAML rewrite");
+    assert_eq!(initial_pid, pid_after, "UI-only settings save must keep core PID untouched");
+}
+
+#[tokio::test]
+async fn it_03_proxy_pool_live_ports_conflict_rollback_and_node_monitor_autoswitch() {
+    let guard = IsolatedHostGuard::new("it03");
+    let base = guard.base();
+    let state = &guard.state;
+
+    let node_a = spawn_socks5_stub().await;
+    let node_b = spawn_socks5_stub().await;
+    let echo = spawn_http_echo_server().await;
+
+    let mut used = HashSet::new();
+    let mixed_port = alloc_high_port(&used);
+    used.insert(mixed_port);
+    let ctrl_port = alloc_high_port(&used);
+    used.insert(ctrl_port);
+    let pool_p1 = alloc_high_port(&used);
+    used.insert(pool_p1);
+    let pool_p2 = alloc_high_port(&used);
+
+    let settings = make_base_settings(mixed_port, ctrl_port, echo.port);
+    save_settings(base, &settings).unwrap();
+
+    let yaml = format!(
+        r#"
+proxies:
+  - name: "剩余流量：853G"
+    type: direct
+  - name: "NODE-A"
+    type: socks5
+    server: 127.0.0.1
+    port: {pa}
+  - name: "NODE-B"
+    type: socks5
+    server: 127.0.0.1
+    port: {pb}
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "NODE-A"
+      - "NODE-B"
+rules:
+  - MATCH,PROXY
+"#,
+        pa = node_a.port,
+        pb = node_b.port
+    );
+    seed_profile(base, "p-it03", "Pool-Test", &yaml);
+
+    let pool_cfg = ProxyPoolConfig {
+        enabled: true,
+        start_port: pool_p1,
+        listen_host: "127.0.0.1".into(),
+        protocol: "http".into(),
+        auth_user: String::new(),
+        auth_pass: String::new(),
+        max_risk_score: 65,
+        auto_disable_high_risk: false,
+        entries: vec![
+            ProxyPoolEntry {
+                id: "pool-a".into(),
+                port: pool_p1,
+                proxy_name: "NODE-A".into(),
+                enabled: true,
+                remark: "A".into(),
+                last_delay_ms: None,
+                last_exit_ip: None,
+                checked_at: None,
+            },
+            ProxyPoolEntry {
+                id: "pool-b".into(),
+                port: pool_p2,
+                proxy_name: "NODE-B".into(),
+                enabled: true,
+                remark: "B".into(),
+                last_delay_ms: None,
+                last_exit_ip: None,
+                checked_at: None,
+            },
+        ],
+    };
+    save_proxy_pool_in_dir(base, pool_cfg.clone(), state)
+        .await
+        .unwrap();
+    let started = start_proxy_pool_engine_in_dir(base, state).await.unwrap();
+    assert!(started.running);
+
+    // Verify pool_p1 routes through NODE-A and pool_p2 routes through NODE-B
+    let echo_url = format!("http://127.0.0.1:{}/echo", echo.port);
+    let c1 = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{}", pool_p1)).unwrap())
+        .timeout(Duration::from_secs(6))
+        .build()
+        .unwrap();
+    let c2 = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{}", pool_p2)).unwrap())
+        .timeout(Duration::from_secs(6))
+        .build()
+        .unwrap();
+    let before_a = node_a.hits.load(Ordering::SeqCst);
+    let before_b = node_b.hits.load(Ordering::SeqCst);
+    assert_eq!(c1.get(&echo_url).send().await.unwrap().status().as_u16(), 200);
+    assert_eq!(c2.get(&echo_url).send().await.unwrap().status().as_u16(), 200);
+    assert!(node_a.hits.load(Ordering::SeqCst) > before_a);
+    assert!(node_b.hits.load(Ordering::SeqCst) > before_b);
+
+    // Port conflict rollback: saving a pool colliding with mixed_port must fail without killing live pool
+    let mut bad_pool = pool_cfg.clone();
+    bad_pool.entries[0].port = mixed_port;
+    assert!(save_proxy_pool_in_dir(base, bad_pool, state).await.is_err());
+    assert_eq!(c1.get(&echo_url).send().await.unwrap().status().as_u16(), 200);
+
+    // Delay probe against loopback echo server succeeds for NODE-A (using local probe_settings override)
+    let mut probe_settings = load_settings(base);
+    probe_settings.delay_test_url = format!("http://127.0.0.1:{}/generate_204", echo.port);
+    let delay_ms = test_proxy_delay(&state.mihomo.http_client, &probe_settings, "NODE-A")
+        .await
+        .unwrap();
+    assert!(delay_ms > 0, "expected positive loopback delay, got {}", delay_ms);
+
+    // Verify NodeMonitor config save + safe auto-switch evaluation hook under isolated state
+    let nm_cfg = NodeMonitorConfig {
+        targets: vec![
+            MonitorTargetConfig {
+                id: "m-a".into(),
+                name: "NODE-A".into(),
+                kind: "node".into(),
+                proxy_name: Some("NODE-A".into()),
+                first_hop_node: None,
+                vps_host: None,
+                vps_port: None,
+                enabled: true,
+                note: None,
+            },
+            MonitorTargetConfig {
+                id: "m-b".into(),
+                name: "NODE-B".into(),
+                kind: "node".into(),
+                proxy_name: Some("NODE-B".into()),
+                first_hop_node: None,
+                vps_host: None,
+                vps_port: None,
+                enabled: true,
+                note: None,
+            },
+        ],
+        policy: MonitorPolicy {
+            enabled: true,
+            auto_switch_enabled: true,
+            target_group: Some("PROXY".into()),
+            fail_streak_threshold: 2,
+            score_margin: 10,
+            cooldown_secs: 30,
+            ..Default::default()
+        },
+    };
+    let saved_nm = save_node_monitor_config_in_dir(base, nm_cfg, state).unwrap();
+    assert_eq!(saved_nm.config.targets.len(), 2);
+    // Without probes, anti-jitter auto-switch must stay idle (no spurious switch)
+    assert!(evaluate_node_monitor_switch_in_dir(base, state, None)
+        .await
+        .is_none());
+}
+
+#[tokio::test]
+async fn it_04_multipath_mux_overlay_mesh_and_untrusted_yaml_sanitization() {
+    let guard = IsolatedHostGuard::new("it04");
+    let base = guard.base();
+    let state = &guard.state;
+
+    let node_a = spawn_socks5_stub().await;
+    let echo = spawn_http_echo_server().await;
+
+    let mut used = HashSet::new();
+    let mixed_port = alloc_high_port(&used);
+    used.insert(mixed_port);
+    let ctrl_port = alloc_high_port(&used);
+    used.insert(ctrl_port);
+    let mux_port = alloc_high_port(&used);
+    used.insert(mux_port);
+    let ov_port = alloc_high_port(&used);
+
+    let settings = make_base_settings(mixed_port, ctrl_port, echo.port);
+    save_settings(base, &settings).unwrap();
+
+    // Untrusted subscription tries to hijack port 7890, tunnels, CORS, provider path traversal, and _sx_multipath_mux
+    let untrusted_yaml = format!(
+        r#"
+port: 7890
+socks-port: 7891
+tunnels:
+  - tcp,127.0.0.1:7890,127.0.0.1:22
+external-controller-cors:
+  allow-origins:
+    - "*"
+proxy-providers:
+  evil:
+    type: file
+    path: ../escape.yaml
+proxies:
+  - name: "NODE-A"
+    type: socks5
+    server: 127.0.0.1
+    port: {pa}
+  - name: "_sx_multipath_mux"
+    type: direct
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "NODE-A"
+rules:
+  - MATCH,PROXY
+"#,
+        pa = node_a.port
+    );
+    seed_profile(base, "p-untrusted", "Untrusted", &untrusted_yaml);
+
+    let mux_cfg = LinkAggregationConfig {
+        enabled: true,
+        listen_port: mux_port,
+        scheduler: "anti_starvation".into(),
+        failover_retries: 2,
+        quarantine_secs: 10,
+        legs: vec![LinkAggregationLeg {
+            id: "leg-a".into(),
+            label: "Leg A".into(),
+            nic_alias: String::new(),
+            if_index: 0,
+            mode: "proxy".into(),
+            proxy_name: "NODE-A".into(),
+            weight: 10,
+            enabled: true,
+        }],
+    };
+    let ov_cfg = OverlayMeshConfig {
+        enabled: true,
+        mode: "single_tun_userspace".into(),
+        easytier_socks5_port: ov_port,
+        ..Default::default()
+    };
+
+    let synth = build_runtime_yaml_with_extensions(
+        Some(&untrusted_yaml),
+        &settings,
+        &[],
+        &[],
+        &[],
+        &HashMap::new(),
+        None,
+        Some(&mux_cfg),
+        Some(&ov_cfg),
+    )
+    .unwrap();
+    assert!(!synth.yaml_text.contains("tunnels:"));
+    assert!(!synth.yaml_text.contains("external-controller-cors:"));
+    assert!(!synth.yaml_text.contains("../escape.yaml"));
+    assert!(synth.yaml_text.contains(OVERLAY_OUTBOUND_NAME));
+
+    let cand = base.join("work").join("it04-sanitized.yaml");
+    atomic_write_str(&cand, &synth.yaml_text).unwrap();
+    validate_with_mihomo_binary_async(PathBuf::from(real_mihomo_bin()), base.join("work"), cand)
+        .await
+        .expect("sanitized runtime YAML with Mux + Overlay must pass real mihomo -t");
+
+    // Save configs & start live core -> verify _sx_overlay_easytier is hidden from fetch_proxies
+    save_link_aggregation_config_in_dir(base, mux_cfg, state)
+        .await
+        .unwrap();
+    save_overlay_mesh_config_in_dir(base, ov_cfg.clone(), state)
+        .await
+        .unwrap();
+    start_core_in_dir(base, state).await.unwrap();
+    let snap = get_proxies_snapshot_in_dir(base, state).await.unwrap();
+    assert!(
+        !snap.nodes.contains_key(OVERLAY_OUTBOUND_NAME),
+        "_sx_overlay_easytier must be filtered out of user proxies snapshot"
+    );
+
+    // Switch back to Mode B cleanly
+    let mut mode_b = ov_cfg;
+    mode_b.mode = "external_coexist".into();
+    save_overlay_mesh_config_in_dir(base, mode_b, state)
+        .await
+        .unwrap();
+
+    // 8-stream MultipathMux selftest
+    let st = MultipathMuxManager::default()
+        .run_selftest(&LinkAggregationConfig::default())
+        .await
+        .unwrap();
+    assert_eq!(st.total_streams, 8);
+    assert_eq!(st.succeeded_streams, 8);
+}
+
+#[tokio::test]
+async fn it_05_backup_redaction_restore_rollback_and_isolation_guards() {
+    let guard = IsolatedHostGuard::new("it05");
+    let base = guard.base();
+    let state = &guard.state;
+
+    assert!(
+        !is_live_app_dir(base),
+        "isolated temp directory must NEVER report is_live_app_dir() == true"
+    );
+
+    // Toolbox OS mutations must be hard-refused under isolated temp dir
+    assert!(execute_safe_repair(base, "disable_wpad").is_err());
+    assert!(rollback_repair_snapshot(base, "nonexistent").is_err());
+
+    let node_a = spawn_socks5_stub().await;
+    let echo = spawn_http_echo_server().await;
+    let mut used = HashSet::new();
+    let mixed_port = alloc_high_port(&used);
+    used.insert(mixed_port);
+    let ctrl_port = alloc_high_port(&used);
+
+    let mut settings = make_base_settings(mixed_port, ctrl_port, echo.port);
+    settings.launch_at_login = true; // Must NOT touch HKCU\Run\SparkleX in isolated dir!
+    settings.brand_name = "OriginalBrand".into();
+    settings.webdav = WebDavConfig {
+        url: "https://dav.example.com/dav".into(),
+        username: "tester".into(),
+        password: "super-secret-password".into(),
+        backup_path: "SparkleX".into(),
+    };
+    save_settings_in_dir(base, settings, state).await.unwrap();
+
+    let yaml = format!(
+        r#"
+proxies:
+  - name: "NODE-A"
+    type: socks5
+    server: 127.0.0.1
+    port: {pa}
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "NODE-A"
+rules:
+  - MATCH,PROXY
+"#,
+        pa = node_a.port
+    );
+    seed_profile(base, "p-it05", "Backup-Base", &yaml);
+
+    // Export redacted backup (WebDAV password must be stripped)
+    let raw_good = build_backup_bundle(base, false).unwrap();
+    let redacted: FullBackupBundle = serde_json::from_str(&raw_good).unwrap();
+    assert_eq!(redacted.settings.webdav.password, "");
+
+    // Mutate brand, then restore from good backup
+    let mut mutated = load_settings(base);
+    mutated.brand_name = "ChangedBrand".into();
+    save_settings_in_dir(base, mutated, state).await.unwrap();
+    assert_eq!(load_settings(base).brand_name, "ChangedBrand");
+
+    let restored = restore_backup_with_rollback_in_dir(base, &raw_good, state)
+        .await
+        .unwrap();
+    assert_eq!(restored.brand_name, "OriginalBrand");
+    // Preserve local WebDAV password when restoring redacted bundle
+    assert_eq!(
+        load_settings(base).webdav.password,
+        "super-secret-password"
+    );
+
+    // Loopback delay_test_url must be hard-rejected by save_settings_in_dir SSRF guard
+    let mut bad_delay = load_settings(base);
+    bad_delay.delay_test_url = format!("http://127.0.0.1:{}/generate_204", echo.port);
+    assert!(save_settings_in_dir(base, bad_delay, state).await.is_err());
+
+    // Corrupted backup must fail & keep current state intact
+    let bad_json = "{ not valid json";
+    assert!(restore_backup_with_rollback_in_dir(base, bad_json, state)
+        .await
+        .is_err());
+    assert_eq!(load_settings(base).brand_name, "OriginalBrand");
+}

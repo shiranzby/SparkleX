@@ -1,0 +1,740 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener as StdTcpListener};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::models::{AppProxyRule, RouteTarget};
+
+const MIN_BURST_BYTES: f64 = 16_384.0;
+const MAX_SLEEP_SLICE: Duration = Duration::from_millis(25);
+const COPY_BUF_SIZE: usize = 8192;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimitPorts {
+    pub short_id: String,
+    pub relay_port: u16,
+    pub upstream_port: Option<u16>,
+    pub target_outbound: String,
+    pub upload_limit_kbps: u64,
+    pub download_limit_kbps: u64,
+}
+
+#[derive(Debug)]
+struct BucketState {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+/// Shared async token bucket limiting aggregate bandwidth across all concurrent streams of a rule.
+#[derive(Debug)]
+pub struct AsyncTokenBucket {
+    rate_bytes_per_sec: f64,
+    capacity: f64,
+    state: Mutex<BucketState>,
+}
+
+impl AsyncTokenBucket {
+    pub fn new(limit_kbps: u64) -> Option<Self> {
+        if limit_kbps == 0 {
+            return None;
+        }
+        let rate = (limit_kbps as f64) * 1024.0;
+        let capacity = (rate * 0.5).max(MIN_BURST_BYTES);
+        Some(Self {
+            rate_bytes_per_sec: rate,
+            capacity,
+            state: Mutex::new(BucketState {
+                tokens: capacity,
+                last_refill: Instant::now(),
+            }),
+        })
+    }
+
+    pub async fn acquire(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut remaining = bytes as f64;
+        while remaining > 0.0 {
+            let chunk = remaining.min(self.capacity);
+            let wait_opt = {
+                let Ok(mut st) = self.state.lock() else {
+                    return;
+                };
+                let now = Instant::now();
+                let elapsed = now.duration_since(st.last_refill).as_secs_f64();
+                st.last_refill = now;
+                st.tokens = (st.tokens + elapsed * self.rate_bytes_per_sec).min(self.capacity);
+                if st.tokens >= chunk {
+                    st.tokens -= chunk;
+                    remaining -= chunk;
+                    None
+                } else {
+                    let deficit = chunk - st.tokens;
+                    let wait_secs = deficit / self.rate_bytes_per_sec;
+                    Some(Duration::from_secs_f64(wait_secs).min(MAX_SLEEP_SLICE))
+                }
+            };
+            if let Some(wait) = wait_opt {
+                tokio::time::sleep(wait.max(Duration::from_millis(2))).await;
+            }
+        }
+    }
+}
+
+fn short_rule_id(rule_id: &str) -> String {
+    let mut s = String::with_capacity(12);
+    for ch in rule_id.chars() {
+        if ch.is_ascii_alphanumeric() {
+            s.push(ch.to_ascii_lowercase());
+            if s.len() >= 12 {
+                break;
+            }
+        }
+    }
+    if s.is_empty() {
+        "rule".to_string()
+    } else {
+        s
+    }
+}
+
+fn pick_free_port(exclude: &[u16]) -> Result<u16, String> {
+    for _ in 0..24 {
+        let l = StdTcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("分配限速环回端口失败: {}", e))?;
+        let p = l
+            .local_addr()
+            .map_err(|e| format!("读取限速环回端口失败: {}", e))?
+            .port();
+        drop(l);
+        if p >= 1024 && !exclude.contains(&p) {
+            return Ok(p);
+        }
+    }
+    Err("未能分配可用的应用限速本地端口".to_string())
+}
+
+async fn read_socks5_target(stream: &mut TcpStream) -> Result<(String, u16), String> {
+    // 1. Greeting: VER, NMETHODS, METHODS
+    let mut hdr = [0u8; 2];
+    stream
+        .read_exact(&mut hdr)
+        .await
+        .map_err(|e| format!("读取 SOCKS5 握手头失败: {}", e))?;
+    if hdr[0] != 0x05 {
+        return Err("仅支持 SOCKS5 限速中继协议".to_string());
+    }
+    let mut methods = vec![0u8; hdr[1] as usize];
+    if !methods.is_empty() {
+        stream
+            .read_exact(&mut methods)
+            .await
+            .map_err(|e| format!("读取 SOCKS5 认证方式失败: {}", e))?;
+    }
+    // Select NO AUTH (0x00)
+    stream
+        .write_all(&[0x05, 0x00])
+        .await
+        .map_err(|e| format!("回复 SOCKS5 握手失败: {}", e))?;
+
+    // 2. Request: VER, CMD, RSV, ATYP, DST.ADDR, DST.PORT
+    let mut req = [0u8; 4];
+    stream
+        .read_exact(&mut req)
+        .await
+        .map_err(|e| format!("读取 SOCKS5 CONNECT 请求失败: {}", e))?;
+    if req[0] != 0x05 || req[1] != 0x01 {
+        let _ = stream
+            .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return Err("限速中继仅支持 TCP CONNECT".to_string());
+    }
+    let host = match req[3] {
+        0x01 => {
+            let mut b = [0u8; 4];
+            stream
+                .read_exact(&mut b)
+                .await
+                .map_err(|e| format!("读取 IPv4 目标失败: {}", e))?;
+            Ipv4Addr::from(b).to_string()
+        }
+        0x03 => {
+            let mut len_b = [0u8; 1];
+            stream
+                .read_exact(&mut len_b)
+                .await
+                .map_err(|e| format!("读取域名长度失败: {}", e))?;
+            let mut domain = vec![0u8; len_b[0] as usize];
+            stream
+                .read_exact(&mut domain)
+                .await
+                .map_err(|e| format!("读取目标域名失败: {}", e))?;
+            String::from_utf8(domain).map_err(|_| "目标域名非有效 UTF-8".to_string())?
+        }
+        0x04 => {
+            let mut b = [0u8; 16];
+            stream
+                .read_exact(&mut b)
+                .await
+                .map_err(|e| format!("读取 IPv6 目标失败: {}", e))?;
+            Ipv6Addr::from(b).to_string()
+        }
+        _ => {
+            let _ = stream
+                .write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return Err("不支持的 SOCKS5 地址类型".to_string());
+        }
+    };
+    let mut port_b = [0u8; 2];
+    stream
+        .read_exact(&mut port_b)
+        .await
+        .map_err(|e| format!("读取目标端口失败: {}", e))?;
+    let port = u16::from_be_bytes(port_b);
+    Ok((host, port))
+}
+
+async fn socks5_upstream_connect(
+    upstream_port: u16,
+    target_host: &str,
+    target_port: u16,
+) -> Result<TcpStream, String> {
+    let mut upstream = TcpStream::connect(("127.0.0.1", upstream_port))
+        .await
+        .map_err(|e| format!("连接上游限速入口 :{} 失败: {}", upstream_port, e))?;
+    upstream
+        .write_all(&[0x05, 0x01, 0x00])
+        .await
+        .map_err(|e| format!("发送上游 SOCKS5 握手失败: {}", e))?;
+    let mut greet_resp = [0u8; 2];
+    upstream
+        .read_exact(&mut greet_resp)
+        .await
+        .map_err(|e| format!("读取上游 SOCKS5 握手响应失败: {}", e))?;
+    if greet_resp != [0x05, 0x00] {
+        return Err("上游限速入口拒绝无认证 SOCKS5 连接".to_string());
+    }
+
+    let host_bytes = target_host.as_bytes();
+    if host_bytes.len() > 255 {
+        return Err("目标域名过长".to_string());
+    }
+    let mut req = Vec::with_capacity(7 + host_bytes.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00]);
+    if let Ok(v4) = target_host.parse::<Ipv4Addr>() {
+        req.push(0x01);
+        req.extend_from_slice(&v4.octets());
+    } else if let Ok(v6) = target_host.parse::<Ipv6Addr>() {
+        req.push(0x04);
+        req.extend_from_slice(&v6.octets());
+    } else {
+        req.push(0x03);
+        req.push(host_bytes.len() as u8);
+        req.extend_from_slice(host_bytes);
+    }
+    req.extend_from_slice(&target_port.to_be_bytes());
+    upstream
+        .write_all(&req)
+        .await
+        .map_err(|e| format!("发送上游 CONNECT 请求失败: {}", e))?;
+
+    let mut resp_hdr = [0u8; 4];
+    upstream
+        .read_exact(&mut resp_hdr)
+        .await
+        .map_err(|e| format!("读取上游 CONNECT 响应失败: {}", e))?;
+    if resp_hdr[1] != 0x00 {
+        return Err(format!("上游限速入口 CONNECT 失败 (code={})", resp_hdr[1]));
+    }
+    // Drain BND.ADDR + BND.PORT
+    match resp_hdr[3] {
+        0x01 => {
+            let mut d = [0u8; 6];
+            let _ = upstream.read_exact(&mut d).await;
+        }
+        0x04 => {
+            let mut d = [0u8; 18];
+            let _ = upstream.read_exact(&mut d).await;
+        }
+        0x03 => {
+            let mut l = [0u8; 1];
+            let _ = upstream.read_exact(&mut l).await;
+            let mut d = vec![0u8; l[0] as usize + 2];
+            let _ = upstream.read_exact(&mut d).await;
+        }
+        _ => {}
+    }
+    Ok(upstream)
+}
+
+fn is_loopback_target(host: &str) -> bool {
+    let norm = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if norm == "localhost" {
+        return true;
+    }
+    match norm.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
+async fn pump_throttled<R, W>(
+    mut reader: R,
+    mut writer: W,
+    bucket: Option<Arc<AsyncTokenBucket>>,
+    mut shutdown: watch::Receiver<bool>,
+) -> std::io::Result<u64>
+where
+    R: AsyncReadExt + Unpin,
+    W: AsyncWriteExt + Unpin,
+{
+    let mut buf = vec![0u8; COPY_BUF_SIZE];
+    let mut total = 0u64;
+    loop {
+        let n = tokio::select! {
+            _ = shutdown.changed() => break,
+            res = reader.read(&mut buf) => res?,
+        };
+        if n == 0 {
+            break;
+        }
+        if let Some(ref b) = bucket {
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = b.acquire(n) => {}
+            }
+        }
+        writer.write_all(&buf[..n]).await?;
+        total = total.saturating_add(n as u64);
+    }
+    let _ = writer.shutdown().await;
+    Ok(total)
+}
+
+async fn dial_safe_direct_target(
+    host: &str,
+    port: u16,
+    blocked_ports: &std::collections::HashSet<u16>,
+) -> Result<TcpStream, String> {
+    if crate::multipath_mux::is_blocked_target_host(host, port, false, blocked_ports) {
+        return Err("出于安全限制，直连限速中继禁止访问本机回环、未指定地址或保留端口".to_string());
+    }
+    let clean_host = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if let Ok(ip) = clean_host.parse::<std::net::IpAddr>() {
+        if crate::multipath_mux::is_blocked_target_ip(ip, false) || blocked_ports.contains(&port) && ip.is_loopback() {
+            return Err("出于安全限制，直连限速中继禁止访问回环或未指定 IP".to_string());
+        }
+        return TcpStream::connect((ip, port))
+            .await
+            .map_err(|e| format!("直连目标失败: {}", e));
+    }
+    let resolved: Vec<std::net::SocketAddr> = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((clean_host, port)),
+    )
+    .await
+    .map_err(|_| "域名解析超时".to_string())?
+    .map_err(|e| format!("域名解析失败: {}", e))?
+    .collect();
+    if resolved.is_empty() {
+        return Err("目标域名解析为空".to_string());
+    }
+    for sa in &resolved {
+        if crate::multipath_mux::is_blocked_target_ip(sa.ip(), false)
+            || blocked_ports.contains(&sa.port()) && sa.ip().is_loopback()
+        {
+            return Err("出于安全限制，目标域名解析包含回环或保留地址".to_string());
+        }
+    }
+    let mut last_err = None;
+    for sa in resolved {
+        match TcpStream::connect(sa).await {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!(
+        "直连目标失败: {}",
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "无法建立连接".to_string())
+    ))
+}
+
+async fn handle_client_conn(
+    mut client: TcpStream,
+    relay_port: u16,
+    upstream_port: Option<u16>,
+    blocked_ports: Arc<std::collections::HashSet<u16>>,
+    up_bucket: Option<Arc<AsyncTokenBucket>>,
+    down_bucket: Option<Arc<AsyncTokenBucket>>,
+    shutdown: watch::Receiver<bool>,
+) {
+    let Ok(Ok((host, port))) =
+        tokio::time::timeout(Duration::from_secs(5), read_socks5_target(&mut client)).await
+    else {
+        return;
+    };
+
+    if upstream_port.is_none()
+        && ((port == relay_port && is_loopback_target(&host))
+            || blocked_ports.contains(&port) && is_loopback_target(&host)
+            || crate::multipath_mux::is_blocked_target_host(&host, port, false, &blocked_ports))
+    {
+        let _ = client
+            .write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return;
+    }
+
+    let upstream_res = if let Some(up_port) = upstream_port {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            socks5_upstream_connect(up_port, &host, port),
+        )
+        .await
+        .unwrap_or_else(|_| Err("上游连接超时".to_string()))
+    } else {
+        // Direct target: dial target host directly over TCP with full SSRF / loopback blocking
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            dial_safe_direct_target(&host, port, &blocked_ports),
+        )
+        .await
+        .unwrap_or_else(|_| Err("直连目标超时".to_string()))
+    };
+
+    let Ok(upstream) = upstream_res else {
+        let _ = client
+            .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return;
+    };
+
+    if client
+        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    let (cr, cw) = client.into_split();
+    let (ur, uw) = upstream.into_split();
+    let t1 = tokio::spawn(pump_throttled(cr, uw, up_bucket, shutdown.clone()));
+    let t2 = tokio::spawn(pump_throttled(ur, cw, down_bucket, shutdown));
+    let _ = tokio::join!(t1, t2);
+}
+
+struct ActiveRelay {
+    spec_key: String,
+    ports: RateLimitPorts,
+    shutdown_tx: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+/// Manages per-rule loopback SOCKS5 relays sharing aggregate token buckets across concurrent connections.
+#[derive(Default)]
+pub struct AppRateLimiterManager {
+    relays: Mutex<HashMap<String, ActiveRelay>>,
+}
+
+impl Drop for AppRateLimiterManager {
+    fn drop(&mut self) {
+        self.stop_all();
+    }
+}
+
+impl AppRateLimiterManager {
+    pub fn stop_all(&self) {
+        if let Ok(mut map) = self.relays.lock() {
+            for (_, r) in map.drain() {
+                let _ = r.shutdown_tx.send(true);
+                r.task.abort();
+            }
+        }
+    }
+
+    pub fn active_ports_map(&self) -> HashMap<String, RateLimitPorts> {
+        let Ok(map) = self.relays.lock() else {
+            return HashMap::new();
+        };
+        map.iter()
+            .map(|(k, v)| (k.clone(), v.ports.clone()))
+            .collect()
+    }
+
+    pub fn all_reserved_ports(&self) -> Vec<u16> {
+        let Ok(map) = self.relays.lock() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for r in map.values() {
+            out.push(r.ports.relay_port);
+            if let Some(up) = r.ports.upstream_port {
+                out.push(up);
+            }
+        }
+        out
+    }
+
+    /// Reconciles running relays against the current enabled rate-limited rules and returns bindings keyed by `rule.id`.
+    pub async fn reconcile(
+        &self,
+        rules: &[AppProxyRule],
+        resolved_outbounds: &HashMap<String, String>,
+        extra_excludes: &[u16],
+    ) -> Result<HashMap<String, RateLimitPorts>, String> {
+        let mut desired: HashMap<String, (String, u64, u64, String)> = HashMap::new();
+        for r in rules {
+            if !r.enabled || matches!(r.target, RouteTarget::Reject | RouteTarget::FollowRules) {
+                continue;
+            }
+            let up = r.upload_limit_kbps.unwrap_or(0);
+            let down = r.download_limit_kbps.unwrap_or(0);
+            if up == 0 && down == 0 {
+                continue;
+            }
+            let Some(outbound) = resolved_outbounds.get(&r.id).cloned() else {
+                continue;
+            };
+            if outbound.eq_ignore_ascii_case("REJECT") {
+                continue;
+            }
+            let spec_key = format!("{}|{}|{}", outbound, up, down);
+            desired.insert(r.id.clone(), (spec_key, up, down, outbound));
+        }
+
+        // Remove stale or modified relays first.
+        let mut excludes: Vec<u16> = extra_excludes.to_vec();
+        {
+            let Ok(mut map) = self.relays.lock() else {
+                return Err("限速器状态锁不可用".to_string());
+            };
+            let to_remove: Vec<String> = map
+                .iter()
+                .filter(|(id, relay)| {
+                    let collides = extra_excludes.contains(&relay.ports.relay_port)
+                        || relay
+                            .ports
+                            .upstream_port
+                            .is_some_and(|p| extra_excludes.contains(&p));
+                    collides
+                        || desired
+                            .get(*id)
+                            .map(|(spec, _, _, _)| spec != &relay.spec_key)
+                            .unwrap_or(true)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in to_remove {
+                if let Some(old) = map.remove(&id) {
+                    let _ = old.shutdown_tx.send(true);
+                    old.task.abort();
+                }
+            }
+            for r in map.values() {
+                excludes.push(r.ports.relay_port);
+                if let Some(up) = r.ports.upstream_port {
+                    excludes.push(up);
+                }
+            }
+        }
+
+        // Start missing relays.
+        let mut used_short_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if let Ok(map) = self.relays.lock() {
+            for r in map.values() {
+                used_short_ids.insert(r.ports.short_id.clone());
+            }
+        }
+        for (rule_id, (spec_key, up_kbps, down_kbps, outbound)) in desired {
+            let already = self
+                .relays
+                .lock()
+                .ok()
+                .map(|m| m.contains_key(&rule_id))
+                .unwrap_or(false);
+            if already {
+                continue;
+            }
+
+            let base_short = short_rule_id(&rule_id);
+            let mut short_id = base_short.clone();
+            let mut suffix = 2u32;
+            while !used_short_ids.insert(short_id.clone()) {
+                short_id = format!("{}{}", base_short, suffix);
+                suffix += 1;
+            }
+
+            let is_direct = outbound.eq_ignore_ascii_case("DIRECT");
+            let upstream_port = if is_direct {
+                None
+            } else {
+                let p = pick_free_port(&excludes)?;
+                excludes.push(p);
+                Some(p)
+            };
+
+            let mut bound = None;
+            for _ in 0..24 {
+                let l = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .map_err(|e| format!("绑定限速 SOCKS5 监听失败: {}", e))?;
+                let p = l
+                    .local_addr()
+                    .map_err(|e| format!("读取限速监听端口失败: {}", e))?
+                    .port();
+                if p >= 1024 && !excludes.contains(&p) {
+                    bound = Some((l, p));
+                    break;
+                }
+            }
+            let (listener, relay_port) =
+                bound.ok_or_else(|| "未能分配无冲突的应用限速监听端口".to_string())?;
+            excludes.push(relay_port);
+
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let up_bucket = AsyncTokenBucket::new(up_kbps).map(Arc::new);
+            let down_bucket = AsyncTokenBucket::new(down_kbps).map(Arc::new);
+            let mut blocked_set: std::collections::HashSet<u16> =
+                excludes.iter().copied().collect();
+            blocked_set.insert(relay_port);
+            if let Some(up) = upstream_port {
+                blocked_set.insert(up);
+            }
+            blocked_set.extend([7890u16, 7891u16, 7897u16]);
+            let blocked_ports_arc = Arc::new(blocked_set);
+            let conn_sem = Arc::new(tokio::sync::Semaphore::new(256));
+            let mut accept_shutdown = shutdown_rx.clone();
+            let task = tokio::spawn(async move {
+                loop {
+                    let accept_res = tokio::select! {
+                        _ = accept_shutdown.changed() => break,
+                        res = listener.accept() => res,
+                    };
+                    let Ok((stream, _)) = accept_res else {
+                        break;
+                    };
+                    let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
+                    let ub = up_bucket.clone();
+                    let db = down_bucket.clone();
+                    let rx = shutdown_rx.clone();
+                    let bp = blocked_ports_arc.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        handle_client_conn(stream, relay_port, upstream_port, bp, ub, db, rx).await;
+                    });
+                }
+            });
+
+            let ports = RateLimitPorts {
+                short_id,
+                relay_port,
+                upstream_port,
+                target_outbound: outbound,
+                upload_limit_kbps: up_kbps,
+                download_limit_kbps: down_kbps,
+            };
+            if let Ok(mut map) = self.relays.lock() {
+                map.insert(
+                    rule_id,
+                    ActiveRelay {
+                        spec_key,
+                        ports,
+                        shutdown_tx,
+                        task,
+                    },
+                );
+            }
+        }
+
+        Ok(self.active_ports_map())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn token_bucket_throttles_sustained_rate() {
+        // 64 KB/s with 32 KB initial burst: consuming 48 KB should wait ~0.25s
+        let bucket = AsyncTokenBucket::new(64).expect("bucket");
+        let start = Instant::now();
+        bucket.acquire(32 * 1024).await;
+        bucket.acquire(16 * 1024).await;
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(120),
+            "expected throttling delay, got {:?}",
+            elapsed
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_reconciles_direct_and_upstream_ports_and_stops_cleanly() {
+        let mgr = AppRateLimiterManager::default();
+        let r1 = AppProxyRule {
+            id: "rule-direct".into(),
+            name: "Direct".into(),
+            enabled: true,
+            target: RouteTarget::Direct,
+            download_limit_kbps: Some(512),
+            ..Default::default()
+        };
+        let r2 = AppProxyRule {
+            id: "rule-proxy".into(),
+            name: "Proxy".into(),
+            enabled: true,
+            target: RouteTarget::ProxyGroup {
+                group: "PROXY".into(),
+            },
+            upload_limit_kbps: Some(256),
+            ..Default::default()
+        };
+        let mut outbounds = HashMap::new();
+        outbounds.insert("rule-direct".into(), "DIRECT".into());
+        outbounds.insert("rule-proxy".into(), "PROXY".into());
+
+        let bindings = mgr
+            .reconcile(&[r1.clone(), r2.clone()], &outbounds, &[])
+            .await
+            .unwrap();
+        assert_eq!(bindings.len(), 2);
+        assert!(bindings["rule-direct"].upstream_port.is_none());
+        assert!(bindings["rule-proxy"].upstream_port.is_some());
+        assert_ne!(
+            bindings["rule-direct"].relay_port,
+            bindings["rule-proxy"].relay_port
+        );
+        let old_direct_port = bindings["rule-direct"].relay_port;
+        let rebound = mgr
+            .reconcile(&[r1, r2], &outbounds, &[old_direct_port])
+            .await
+            .unwrap();
+        assert_ne!(
+            rebound["rule-direct"].relay_port, old_direct_port,
+            "relay colliding with new extra_excludes must be evicted and rebound"
+        );
+        mgr.stop_all();
+        assert!(mgr.active_ports_map().is_empty());
+    }
+}
