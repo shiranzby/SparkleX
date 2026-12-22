@@ -249,8 +249,10 @@ pub fn restore_backup_bundle_with_policy(
     bundle.settings.mihomo_path = existing_settings.mihomo_path;
     if force_disable_sysproxy {
         bundle.settings.system_proxy_enabled = false;
+        bundle.settings.system_proxy_mode = "off".to_string();
     }
     bundle.settings.advanced.normalize();
+    bundle.settings.normalize_pac_fields();
     crate::commands::validate_settings_input(&bundle.settings)?;
 
     // Ensure active_id references a profile present in the restored store.

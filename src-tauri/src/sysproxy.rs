@@ -14,11 +14,22 @@ pub const SYSTEM_PROXY_LEASE_FILE: &str = "system-proxy-lease.json";
 #[serde(rename_all = "camelCase")]
 pub struct SystemProxyLease {
     pub leased_port: u16,
+    #[serde(default)]
+    pub leased_pac_url: Option<String>,
     pub prev_enable: u32,
     #[serde(default)]
     pub prev_server: Option<String>,
     #[serde(default)]
     pub prev_override: Option<String>,
+    #[serde(default)]
+    pub prev_auto_config_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemProxyTarget {
+    Off,
+    Manual { mixed_port: u16 },
+    Pac { pac_url: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +37,7 @@ pub struct RegistryProxyState {
     pub enable: u32,
     pub server: Option<String>,
     pub proxy_override: Option<String>,
+    pub auto_config_url: Option<String>,
 }
 
 pub trait ProxyRegistryOps {
@@ -57,10 +69,16 @@ impl ProxyRegistryOps for WindowsProxyRegistryOps {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let auto_config_url: Option<String> = key
+            .get_value::<String, _>("AutoConfigURL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Ok(RegistryProxyState {
             enable,
             server,
             proxy_override,
+            auto_config_url,
         })
     }
 
@@ -93,6 +111,16 @@ impl ProxyRegistryOps for WindowsProxyRegistryOps {
                 Err(e) => return Err(format!("删除 ProxyOverride 失败: {}", e)),
             },
         }
+        match state.auto_config_url.as_deref() {
+            Some(pac) if !pac.trim().is_empty() => key
+                .set_value("AutoConfigURL", &pac.trim().to_string())
+                .map_err(|e| format!("写入 AutoConfigURL 失败: {}", e))?,
+            _ => match key.delete_value("AutoConfigURL") {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("删除 AutoConfigURL 失败: {}", e)),
+            },
+        }
         Ok(())
     }
 
@@ -111,7 +139,7 @@ fn load_lease(base: &Path) -> Option<SystemProxyLease> {
         return None;
     }
     let val: Option<SystemProxyLease> = read_json_or_default(&p);
-    val.filter(|l| l.leased_port >= 1024)
+    val.filter(|l| l.leased_port >= 1024 || l.leased_pac_url.is_some())
 }
 
 fn save_lease(base: &Path, lease: &SystemProxyLease) -> Result<(), String> {
@@ -137,33 +165,83 @@ fn live_points_to_port(live: &RegistryProxyState, port: u16) -> bool {
 
 static SYSPROXY_LOCK: Mutex<()> = Mutex::new(());
 
-/// Reconciles Windows System Proxy using a lease file so SparkleX never clobbers an external
-/// proxy (such as Sparkle.exe :7890) and cleanly restores prior settings when disabled or exited.
-pub fn reconcile_system_proxy_with_ops(
+fn lease_owns_live_state(live: &RegistryProxyState, lease: &SystemProxyLease) -> bool {
+    if let Some(ref pac_url) = lease.leased_pac_url {
+        live.auto_config_url
+            .as_deref()
+            .is_some_and(|u| u.trim().eq_ignore_ascii_case(pac_url.trim()))
+    } else {
+        live.enable != 0 && live_points_to_port(live, lease.leased_port)
+    }
+}
+
+/// Reconciles Windows System Proxy (`Off`, `Manual`, or `Pac`) using a lease file so SparkleX
+/// never clobbers an external proxy and cleanly restores all 4 WinINet values on disable or exit.
+pub fn reconcile_system_proxy_target_with_ops(
     base: &Path,
-    want_enabled: bool,
-    mixed_port: u16,
+    target: SystemProxyTarget,
     ops: &dyn ProxyRegistryOps,
 ) -> Result<(), String> {
     let existing = load_lease(base);
     let default_override = "localhost;127.*;10.*;172.16.*;192.168.*;<local>".to_string();
-    if want_enabled {
+
+    if matches!(target, SystemProxyTarget::Off) {
+        let Some(lease) = existing else {
+            return Ok(());
+        };
         let live = ops.read()?;
-        let target_server = format!("127.0.0.1:{}", mixed_port);
-        let next_override = live
-            .proxy_override
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| Some(default_override));
-        let write_with_rollback = |prev_lease: Option<&SystemProxyLease>,
-                                   new_lease: &SystemProxyLease|
-         -> Result<(), String> {
+        if lease_owns_live_state(&live, &lease) {
+            ops.write(&RegistryProxyState {
+                enable: lease.prev_enable,
+                server: lease.prev_server,
+                proxy_override: lease.prev_override,
+                auto_config_url: lease.prev_auto_config_url,
+            })?;
+            ops.notify();
+        }
+        remove_lease(base);
+        return Ok(());
+    }
+
+    let live = ops.read()?;
+    let (next_port, next_pac_url, desired_reg) = match target {
+        SystemProxyTarget::Manual { mixed_port } => {
+            let next_override = live
+                .proxy_override
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| Some(default_override));
+            (
+                mixed_port,
+                None,
+                RegistryProxyState {
+                    enable: 1,
+                    server: Some(format!("127.0.0.1:{}", mixed_port)),
+                    proxy_override: next_override,
+                    auto_config_url: None,
+                },
+            )
+        }
+        SystemProxyTarget::Pac { pac_url } => {
+            let clean = pac_url.trim().to_string();
+            (
+                0,
+                Some(clean.clone()),
+                RegistryProxyState {
+                    enable: 0,
+                    server: live.server.clone(),
+                    proxy_override: live.proxy_override.clone(),
+                    auto_config_url: Some(clean),
+                },
+            )
+        }
+        SystemProxyTarget::Off => unreachable!(),
+    };
+
+    let write_with_rollback =
+        |prev_lease: Option<&SystemProxyLease>, new_lease: &SystemProxyLease| -> Result<(), String> {
             save_lease(base, new_lease)?;
-            if let Err(err) = ops.write(&RegistryProxyState {
-                enable: 1,
-                server: Some(target_server.clone()),
-                proxy_override: next_override.clone(),
-            }) {
+            if let Err(err) = ops.write(&desired_reg) {
                 match prev_lease {
                     Some(prev) => {
                         let _ = save_lease(base, prev);
@@ -176,55 +254,77 @@ pub fn reconcile_system_proxy_with_ops(
             Ok(())
         };
 
-        match existing {
-            None => {
-                let lease = SystemProxyLease {
-                    leased_port: mixed_port,
+    match existing {
+        None => {
+            let lease = SystemProxyLease {
+                leased_port: next_port,
+                leased_pac_url: next_pac_url,
+                prev_enable: live.enable,
+                prev_server: live.server.clone(),
+                prev_override: live.proxy_override.clone(),
+                prev_auto_config_url: live.auto_config_url.clone(),
+            };
+            write_with_rollback(None, &lease)?;
+        }
+        Some(lease) => {
+            let owns_live = lease_owns_live_state(&live, &lease);
+            if owns_live {
+                let mut updated = lease.clone();
+                // Restore original server/override when transitioning PAC -> Manual so prev snapshot stays faithful.
+                if next_pac_url.is_none() && lease.leased_pac_url.is_some() {
+                    updated.leased_port = next_port;
+                    updated.leased_pac_url = None;
+                    write_with_rollback(Some(&lease), &updated)?;
+                } else if next_pac_url.is_some() {
+                    let pac_changed = updated.leased_pac_url != next_pac_url;
+                    updated.leased_port = 0;
+                    updated.leased_pac_url = next_pac_url;
+                    if pac_changed {
+                        let mut reg = desired_reg.clone();
+                        reg.server = lease.prev_server.clone();
+                        reg.proxy_override = lease.prev_override.clone();
+                        save_lease(base, &updated)?;
+                        if let Err(err) = ops.write(&reg) {
+                            let _ = save_lease(base, &lease);
+                            return Err(err);
+                        }
+                        ops.notify();
+                    }
+                } else if updated.leased_port != next_port {
+                    updated.leased_port = next_port;
+                    updated.leased_pac_url = None;
+                    write_with_rollback(Some(&lease), &updated)?;
+                }
+            } else {
+                // External tool superseded or cleared the proxy; snapshot live state anew.
+                let fresh_lease = SystemProxyLease {
+                    leased_port: next_port,
+                    leased_pac_url: next_pac_url,
                     prev_enable: live.enable,
                     prev_server: live.server.clone(),
                     prev_override: live.proxy_override.clone(),
+                    prev_auto_config_url: live.auto_config_url.clone(),
                 };
-                write_with_rollback(None, &lease)?;
-            }
-            Some(lease) => {
-                let owns_live = live.enable != 0 && live_points_to_port(&live, lease.leased_port);
-                if owns_live {
-                    if lease.leased_port != mixed_port {
-                        let mut updated = lease.clone();
-                        updated.leased_port = mixed_port;
-                        write_with_rollback(Some(&lease), &updated)?;
-                    }
-                } else {
-                    // Another tool superseded the proxy or disabled it while a stale lease existed;
-                    // take a fresh snapshot so disabling later restores the current external state.
-                    let fresh_lease = SystemProxyLease {
-                        leased_port: mixed_port,
-                        prev_enable: live.enable,
-                        prev_server: live.server.clone(),
-                        prev_override: live.proxy_override.clone(),
-                    };
-                    write_with_rollback(Some(&lease), &fresh_lease)?;
-                }
+                write_with_rollback(Some(&lease), &fresh_lease)?;
             }
         }
-        return Ok(());
     }
-
-    // Desired state is disabled: NEVER touch OS registry without an active SparkleX lease.
-    let Some(lease) = existing else {
-        return Ok(());
-    };
-    let live = ops.read()?;
-    if live.enable != 0 && live_points_to_port(&live, lease.leased_port) {
-        ops.write(&RegistryProxyState {
-            enable: lease.prev_enable,
-            server: lease.prev_server,
-            proxy_override: lease.prev_override,
-        })?;
-        ops.notify();
-    }
-    remove_lease(base);
     Ok(())
+}
+
+/// Legacy manual-proxy helper delegating to `reconcile_system_proxy_target_with_ops`.
+pub fn reconcile_system_proxy_with_ops(
+    base: &Path,
+    want_enabled: bool,
+    mixed_port: u16,
+    ops: &dyn ProxyRegistryOps,
+) -> Result<(), String> {
+    let target = if want_enabled {
+        SystemProxyTarget::Manual { mixed_port }
+    } else {
+        SystemProxyTarget::Off
+    };
+    reconcile_system_proxy_target_with_ops(base, target, ops)
 }
 
 /// Applies or restores Windows System Proxy ONLY for the live user `app_data_dir()` when
@@ -240,14 +340,26 @@ pub fn reconcile_system_proxy_if_live_app_dir(
     let _guard = SYSPROXY_LOCK
         .lock()
         .map_err(|_| "系统代理同步锁不可用".to_string())?;
-    let want = settings.system_proxy_enabled && core_running;
+    let target = if !core_running {
+        SystemProxyTarget::Off
+    } else {
+        match settings.effective_system_proxy_mode() {
+            "pac" => SystemProxyTarget::Pac {
+                pac_url: crate::pac_server::build_pac_url(settings.pac_port),
+            },
+            "manual" => SystemProxyTarget::Manual {
+                mixed_port: settings.mixed_port,
+            },
+            _ => SystemProxyTarget::Off,
+        }
+    };
     #[cfg(target_os = "windows")]
     {
-        reconcile_system_proxy_with_ops(base, want, settings.mixed_port, &WindowsProxyRegistryOps)
+        reconcile_system_proxy_target_with_ops(base, target, &WindowsProxyRegistryOps)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = want;
+        let _ = target;
         Ok(())
     }
 }
@@ -271,6 +383,7 @@ mod tests {
                     enable,
                     server: server.map(ToString::to_string),
                     proxy_override: ovr.map(ToString::to_string),
+                    auto_config_url: None,
                 }),
                 writes: RefCell::new(0),
                 notifies: RefCell::new(0),
@@ -344,6 +457,7 @@ mod tests {
             enable: 1,
             server: Some("127.0.0.1:7890".into()),
             proxy_override: None,
+            auto_config_url: None,
         };
         let writes_before = *reg.writes.borrow();
 
@@ -351,6 +465,87 @@ mod tests {
         assert_eq!(*reg.writes.borrow(), writes_before);
         assert_eq!(reg.state.borrow().server.as_deref(), Some("127.0.0.1:7890"));
         assert!(!lease_path(&dir).is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pac_transitions_and_external_pac_takeover_restore_cleanly() {
+        let dir = std::env::temp_dir().join(format!("sparklex-sysproxy-pac-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let reg = MockRegistry::new(1, Some("127.0.0.1:7890"), Some("*.corp.local"));
+        reg.state.borrow_mut().auto_config_url = Some("http://ext.example/old.pac".into());
+
+        // Off -> PAC snapshots all 4 fields
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Pac {
+                pac_url: "http://127.0.0.1:17899/proxy.pac".into(),
+            },
+            &reg,
+        )
+        .unwrap();
+        assert_eq!(reg.state.borrow().enable, 0);
+        assert_eq!(
+            reg.state.borrow().auto_config_url.as_deref(),
+            Some("http://127.0.0.1:17899/proxy.pac")
+        );
+
+        // PAC -> Manual clears AutoConfigURL and sets ProxyServer
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Manual { mixed_port: 17890 },
+            &reg,
+        )
+        .unwrap();
+        assert_eq!(reg.state.borrow().enable, 1);
+        assert_eq!(reg.state.borrow().server.as_deref(), Some("127.0.0.1:17890"));
+        assert!(reg.state.borrow().auto_config_url.is_none());
+
+        // Manual -> PAC updates AutoConfigURL and restores original server/override while leased
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Pac {
+                pac_url: "http://127.0.0.1:17999/proxy.pac".into(),
+            },
+            &reg,
+        )
+        .unwrap();
+        assert_eq!(
+            reg.state.borrow().auto_config_url.as_deref(),
+            Some("http://127.0.0.1:17999/proxy.pac")
+        );
+
+        // PAC -> Off restores original external ProxyEnable/ProxyServer/ProxyOverride/AutoConfigURL
+        reconcile_system_proxy_target_with_ops(&dir, SystemProxyTarget::Off, &reg).unwrap();
+        assert_eq!(reg.state.borrow().enable, 1);
+        assert_eq!(reg.state.borrow().server.as_deref(), Some("127.0.0.1:7890"));
+        assert_eq!(
+            reg.state.borrow().proxy_override.as_deref(),
+            Some("*.corp.local")
+        );
+        assert_eq!(
+            reg.state.borrow().auto_config_url.as_deref(),
+            Some("http://ext.example/old.pac")
+        );
+        assert!(!lease_path(&dir).is_file());
+
+        // External PAC takeover blocks restore on Off
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Pac {
+                pac_url: "http://127.0.0.1:17899/proxy.pac".into(),
+            },
+            &reg,
+        )
+        .unwrap();
+        reg.state.borrow_mut().auto_config_url = Some("http://other.example/new.pac".into());
+        let writes_before = *reg.writes.borrow();
+        reconcile_system_proxy_target_with_ops(&dir, SystemProxyTarget::Off, &reg).unwrap();
+        assert_eq!(*reg.writes.borrow(), writes_before);
+        assert_eq!(
+            reg.state.borrow().auto_config_url.as_deref(),
+            Some("http://other.example/new.pac")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

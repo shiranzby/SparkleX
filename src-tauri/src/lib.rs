@@ -11,6 +11,7 @@ pub mod net_monitor;
 pub mod net_probes;
 pub mod node_monitor;
 pub mod overlay_mesh;
+pub mod pac_server;
 pub mod probe_worker;
 pub mod proxy_pool;
 pub mod rate_limiter;

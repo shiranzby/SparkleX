@@ -302,6 +302,7 @@ pub fn runtime_backup_path(base: &Path) -> PathBuf {
 pub fn load_settings(base: &Path) -> AppSettings {
     let mut settings: AppSettings = read_json_or_default(&settings_path(base));
     settings.advanced.normalize();
+    settings.normalize_pac_fields();
     settings
 }
 
@@ -309,6 +310,7 @@ pub fn save_settings(base: &Path, settings: &AppSettings) -> Result<(), String> 
     ensure_dirs(base)?;
     let mut normalized = settings.clone();
     normalized.advanced.normalize();
+    normalized.normalize_pac_fields();
     write_json(&settings_path(base), &normalized)
 }
 

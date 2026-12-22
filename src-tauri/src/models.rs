@@ -855,6 +855,14 @@ impl AdvancedCustomization {
     }
 }
 
+fn default_pac_port() -> u16 {
+    crate::pac_server::DEFAULT_PAC_PORT
+}
+
+fn default_pac_custom_bypass() -> Vec<String> {
+    crate::pac_server::default_pac_bypass_list()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -871,6 +879,12 @@ pub struct AppSettings {
     pub custom_nameservers: Vec<String>,
     pub engine_mode: EngineMode,
     pub system_proxy_enabled: bool,
+    #[serde(default)]
+    pub system_proxy_mode: String,
+    #[serde(default = "default_pac_port")]
+    pub pac_port: u16,
+    #[serde(default = "default_pac_custom_bypass")]
+    pub pac_custom_bypass: Vec<String>,
     pub tun_enabled: bool,
     pub mihomo_path: Option<String>,
     pub font: FontSettings,
@@ -916,6 +930,9 @@ impl Default for AppSettings {
             custom_nameservers: vec!["223.5.5.5".to_string(), "119.29.29.29".to_string()],
             engine_mode: EngineMode::RuleInject,
             system_proxy_enabled: false,
+            system_proxy_mode: "off".to_string(),
+            pac_port: default_pac_port(),
+            pac_custom_bypass: default_pac_custom_bypass(),
             tun_enabled: false,
             mihomo_path: None,
             font: FontSettings::default(),
@@ -933,6 +950,46 @@ impl Default for AppSettings {
             close_to_tray: true,
             auto_start_core: true,
         }
+    }
+}
+
+impl AppSettings {
+    /// Returns the effective proxy mode (`"off"`, `"manual"`, or `"pac"`) while preserving
+    /// backward compatibility with legacy callers that only toggle `system_proxy_enabled`.
+    pub fn effective_system_proxy_mode(&self) -> &'static str {
+        if !self.system_proxy_enabled {
+            return "off";
+        }
+        if self.system_proxy_mode.trim().eq_ignore_ascii_case("pac") {
+            "pac"
+        } else {
+            "manual"
+        }
+    }
+
+    pub fn normalize_pac_fields(&mut self) {
+        self.system_proxy_mode = self.effective_system_proxy_mode().to_string();
+        if self.pac_port < 1024 || self.pac_port == 65535 {
+            self.pac_port = default_pac_port();
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut cleaned = Vec::new();
+        for raw in self.pac_custom_bypass.drain(..) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 256
+                || trimmed.chars().any(|c| c.is_control() || c == '\0')
+            {
+                continue;
+            }
+            if seen.insert(trimmed.to_ascii_lowercase()) {
+                cleaned.push(trimmed.to_string());
+                if cleaned.len() >= 64 {
+                    break;
+                }
+            }
+        }
+        self.pac_custom_bypass = cleaned;
     }
 }
 
