@@ -51,6 +51,8 @@ export function App() {
     coreStatus,
     profiles,
     proxies,
+    chains,
+    userRules,
     bootstrap,
     syncFromBackendEvent,
     setPage
@@ -61,12 +63,12 @@ export function App() {
   }, [bootstrap])
 
   const exitMatrixSignature = useMemo(
-    () => buildExitMatrixSignature({ coreStatus, settings, profiles, proxies }),
-    [coreStatus, settings, profiles, proxies]
+    () => buildExitMatrixSignature({ coreStatus, settings, profiles, proxies, chains, userRules }),
+    [coreStatus, settings, profiles, proxies, chains, userRules]
   )
   const egressProbeSignature = useMemo(
-    () => buildEgressProbeSignature({ coreStatus, settings, profiles, proxies }),
-    [coreStatus, settings, profiles, proxies]
+    () => buildEgressProbeSignature({ coreStatus, settings, profiles, proxies, chains, userRules }),
+    [coreStatus, settings, profiles, proxies, chains, userRules]
   )
   const egressProbeSignatureRef = useRef(egressProbeSignature)
   egressProbeSignatureRef.current = egressProbeSignature
@@ -183,7 +185,10 @@ export function App() {
 
   if (loading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg)] text-[var(--muted)] text-sm">
+      <div
+        role="status"
+        className="h-screen w-screen flex items-center justify-center bg-[var(--bg)] text-[var(--muted)] text-sm"
+      >
         正在初始化 SparkleX...
       </div>
     )

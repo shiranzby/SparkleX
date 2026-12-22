@@ -207,6 +207,9 @@ let lastConfirmedSettings: AppSettings | null = null
 let lastOptimisticSettings: AppSettings | null = null
 let backendSyncSeq = 0
 let proxiesRefreshSeq = 0
+let profilesRefreshSeq = 0
+let coreRefreshSeq = 0
+let connectionsRefreshSeq = 0
 let rulesChainsRefreshSeq = 0
 
 // Deduplicated concurrency-4 process icon extraction queue
@@ -323,12 +326,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
           }
           lastConfirmedSettings = saved
           if (mySeq === settingsWriteSeq) {
-            const inv = get().fontInventory ?? (await api.getFontInventory())
-            const stack = await applyFontSettingsToDocument(
-              saved.font,
-              inv,
-              api.readCustomFontDataUrl
-            )
+            let stack = get().activeFontStack
+            try {
+              const inv = get().fontInventory ?? (await api.getFontInventory())
+              stack = await applyFontSettingsToDocument(
+                saved.font,
+                inv,
+                api.readCustomFontDataUrl
+              )
+            } catch (fontErr) {
+              console.warn('[SparkleX] 应用字体失败（设置已保存）:', fontErr)
+            }
             if (mySeq === settingsWriteSeq) {
               lastOptimisticSettings = null
               applyVisualCustomizationToDocument(saved)
@@ -436,8 +444,10 @@ export const useAppStore = create<AppStoreState>((set, get) => {
               .filter((c) => !c.id.startsWith('sys-'))
               .map((c) => api.closeConnection(c.id))
           )
+          if (seq !== selectProxyReqSeq) return false
           void get().refreshConnections().catch(() => undefined)
         }
+        if (seq !== selectProxyReqSeq) return false
         await get().refreshProxies()
         return seq === selectProxyReqSeq
       } catch (e) {
@@ -593,8 +603,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     refreshProfiles: async () => {
+      const seq = ++profilesRefreshSeq
       const profiles = await api.listProfiles()
-      set({ profiles })
+      if (seq === profilesRefreshSeq) {
+        set({ profiles })
+      }
     },
 
     refreshProxies: async () => {
@@ -606,12 +619,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     refreshCore: async () => {
+      const cSeq = ++coreRefreshSeq
       const pSeq = ++proxiesRefreshSeq
       const [coreStatus, proxies, winDivert] = await Promise.all([
         api.getCoreStatus(),
         api.getProxiesSnapshot(),
         api.getWinDivertStatus()
       ])
+      if (cSeq !== coreRefreshSeq) {
+        if (pSeq === proxiesRefreshSeq) {
+          set({ proxies })
+        }
+        return
+      }
       const stopClear = coreStatus.running ? {} : { connections: [] as ConnectionItem[] }
       set(
         pSeq === proxiesRefreshSeq
@@ -621,8 +641,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     refreshConnections: async () => {
+      const seq = ++connectionsRefreshSeq
       const connections = await api.getConnections()
-      set({ connections })
+      if (seq === connectionsRefreshSeq) {
+        set({ connections })
+      }
     },
 
     refreshRulesAndChains: async () => {
@@ -642,8 +665,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
 
     refreshUserRules: async () => {
+      const seq = ++rulesChainsRefreshSeq
       const userRules = await api.listUserRules()
-      set({ userRules })
+      if (seq === rulesChainsRefreshSeq) {
+        set({ userRules })
+      }
     },
 
     refreshAudit: async () => {

@@ -255,7 +255,7 @@ export function ProfilesPage() {
     invalidateEgressCache()
     invalidateExitMatrixCache()
     invalidateAllNodeProbeEntries()
-    await Promise.all([refreshProfiles(), refreshProxies(), refreshCore()])
+    await Promise.all([refreshProfiles(), refreshCore()])
   }
 
   // Shared pointer reorder hook (CF Monitor-style translucent floating clone + FLIP siblings)
@@ -330,8 +330,7 @@ export function ProfilesPage() {
           void api
             .importLocalProfileFile(yamlPath)
             .then(async () => {
-              await refreshProfiles()
-              await refreshProxies()
+              await syncAfterProfileMutation()
               if (!cancelled) notify('ok', '已通过拖拽导入本地 YAML 配置')
             })
             .catch((e) => {
@@ -390,7 +389,8 @@ export function ProfilesPage() {
 
   const handleQuickImportUrl = async () => {
     const trimmedUrl = normalizeImportUrlInput(quickUrl)
-    if (!trimmedUrl || busy) return
+    if (!trimmedUrl || busyRef.current) return
+    busyRef.current = true
     setImportingQuick(true)
     setBusy(true)
     try {
@@ -408,6 +408,7 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setImportingQuick(false)
       setBusy(false)
     }
@@ -485,6 +486,8 @@ export function ProfilesPage() {
   }
 
   const handleImport = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       if (importMode === 'url') {
@@ -507,13 +510,15 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
 
   const handleActivate = async (id: string) => {
     setOpenMenuId(null)
-    if (busy || profiles.activeId === id) return
+    if (busyRef.current || profiles.activeId === id) return
+    busyRef.current = true
     setBusy(true)
     try {
       await api.activateProfile(id)
@@ -522,6 +527,7 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -614,7 +620,8 @@ export function ProfilesPage() {
   }
 
   const saveEditInfo = async () => {
-    if (!editInfoTarget) return
+    if (!editInfoTarget || busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       const parsedInterval = Number(editInfoInterval.trim())
@@ -636,6 +643,7 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }

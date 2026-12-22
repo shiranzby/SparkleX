@@ -13,18 +13,33 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined
-          if (id.includes('react-virtuoso')) return 'vendor-virtuoso'
-          if (id.includes('js-yaml')) return 'vendor-yaml'
-          if (id.includes('@tauri-apps')) return 'vendor-tauri'
-          if (id.includes('lucide-react') || id.includes('zustand')) return 'vendor-ui'
+          const norm = id.replace(/\\/g, '/')
+          if (norm.includes('/node_modules/')) {
+            if (norm.includes('/react-virtuoso/')) return 'vendor-virtuoso'
+            if (norm.includes('/js-yaml/')) return 'vendor-yaml'
+            if (norm.includes('/@tauri-apps/')) return 'vendor-tauri'
+            if (norm.includes('/lucide-react/') || norm.includes('/zustand/')) return 'vendor-ui'
+            if (
+              norm.includes('/react/') ||
+              norm.includes('/react-dom/') ||
+              norm.includes('/scheduler/')
+            ) {
+              return 'vendor-react'
+            }
+            return undefined
+          }
+          if (/\/src\/(components|services|store|hooks|utils|types|vendor)\//.test(norm)) {
+            return 'app-shared'
+          }
+          if (norm.includes('/src/pages/Settings.tsx')) return 'pages-settings'
+          if (/\/src\/pages\/(Dashboard|Proxies|Profiles)\.tsx$/.test(norm)) return 'pages-core'
+          if (/\/src\/pages\/(Connections|Rules|AppProxy|Chains)\.tsx$/.test(norm)) return 'pages-net'
           if (
-            id.includes('/react/') ||
-            id.includes('\\react\\') ||
-            id.includes('react-dom') ||
-            id.includes('scheduler')
+            /\/src\/pages\/(Toolbox|TrafficStats|OverlayMesh|ProxyPool|NodeMonitor|Resources|LinkAggregation|Logs)\.tsx$/.test(
+              norm
+            )
           ) {
-            return 'vendor-react'
+            return 'pages-ext'
           }
           return undefined
         }

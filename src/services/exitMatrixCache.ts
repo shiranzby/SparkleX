@@ -84,18 +84,14 @@ function buildRoutingSignatureBase(params: {
     .sort((a, b) => a[0].localeCompare(b[0]))
   const activeProfile = (profiles.profiles ?? []).find((p) => p.id === profiles.activeId)
   const globalNow = settings?.proxyMode === 'global' ? (proxies.nodes?.['GLOBAL']?.now ?? '') : ''
-  const enabledChains = chains
-    ? chains
-        .filter((c) => c.enabled)
-        .map((c) => [c.id, c.name, c.landingNode, c.dialerProxy])
-        .sort((a, b) => a[0].localeCompare(b[0]))
-    : null
-  const enabledUserRules = userRules
-    ? userRules
-        .filter((r) => r.enabled)
-        .map((r) => [r.id, r.ruleType, r.payload, r.target, Boolean(r.noResolve)] as [string, string, string, string, boolean])
-        .sort((a, b) => a[0].localeCompare(b[0]))
-    : null
+  const enabledChains = (chains ?? [])
+    .filter((c) => c.enabled)
+    .map((c) => [c.id, c.name, c.landingNode, c.dialerProxy])
+    .sort((a, b) => a[0].localeCompare(b[0]))
+  const enabledUserRules = (userRules ?? [])
+    .filter((r) => r.enabled)
+    .map((r) => [r.id, r.ruleType, r.payload, r.target, Boolean(r.noResolve)] as [string, string, string, string, boolean])
+    .sort((a, b) => a[0].localeCompare(b[0]))
   return {
     core: Boolean(coreStatus?.running),
     mode: settings?.proxyMode ?? 'rule',
