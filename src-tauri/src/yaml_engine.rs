@@ -1437,7 +1437,7 @@ pub fn build_runtime_yaml_with_extensions(
         pm.insert(s("type"), s("socks5"));
         pm.insert(s("server"), s("127.0.0.1"));
         pm.insert(s("port"), Value::Number(mux.listen_port.into()));
-        pm.insert(s("udp"), Value::Bool(false));
+        pm.insert(s("udp"), Value::Bool(true));
         proxies.push(Value::Mapping(pm));
         for g in &mut groups {
             if let Some(gm) = g.as_mapping_mut() {
@@ -3320,7 +3320,7 @@ rules:
         .unwrap();
         let parsed: Value = serde_yaml::from_str(&out.yaml_text).unwrap();
         let proxies = parsed["proxies"].as_sequence().unwrap();
-        assert!(proxies.iter().any(|p| p["name"].as_str() == Some("_sx_rate_r1")));
+        assert!(proxies.iter().any(|p| p["name"].as_str() == Some("_sx_rate_r1") && p["udp"].as_bool() == Some(true)));
         let listeners = parsed["listeners"].as_sequence().unwrap();
         assert!(listeners.iter().any(|l| l["name"].as_str() == Some("__SX_RL_UP_r1__") && l["proxy"].as_str() == Some("PROXY")));
         assert!(listeners.iter().any(|l| l["name"].as_str() == Some("_sx_pool_20101") && l["proxy"].as_str() == Some("SG-1")));
@@ -3435,6 +3435,12 @@ proxy-groups:
         assert!(out.mux_leg_ports.contains_key("hk"));
         assert!(out.yaml_text.contains(MUX_OUTBOUND_NAME));
         assert!(out.yaml_text.contains("_sx_mux_leg_hk"));
+        let mux_yaml: Value = serde_yaml::from_str(&out.yaml_text).unwrap();
+        assert!(mux_yaml["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"].as_str() == Some(MUX_OUTBOUND_NAME) && p["udp"].as_bool() == Some(true)));
         assert!(!extract_proxy_servers_from_yaml(&out.yaml_text).contains_key(MUX_OUTBOUND_NAME));
 
         let mut bad_mux = mux.clone();

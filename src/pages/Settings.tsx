@@ -31,6 +31,7 @@ import { ToggleSwitch } from '../components/ToggleSwitch'
 import { api, isTauriEnv } from '../services/api'
 import { unloadCustomFontCache } from '../services/fontManager'
 import { useAppStore } from '../store/useAppStore'
+import pkgMeta from '../../package.json'
 import { openExternalUrl } from '../utils/openExternalUrl'
 import {
   DEFAULT_ADVANCED_CUSTOMIZATION,
@@ -2781,7 +2782,7 @@ export function SettingsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink)]">关于 SparkleX 与开源许可</h2>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--brand-soft)] text-[var(--brand-text)]">
-                  v0.1.1 · GPL-3.0-or-later
+                  v{pkgMeta.version} · GPL-3.0-or-later
                 </span>
               </div>
               <p className="text-xs text-[var(--ink-2)] leading-relaxed">

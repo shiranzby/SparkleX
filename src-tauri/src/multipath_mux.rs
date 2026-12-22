@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -17,6 +17,11 @@ use crate::models::{
     LinkAggregationSelftestResult, LinkAggregationSnapshot, LiveNicTelemetry, ProxyPoolConfig,
 };
 use crate::net_monitor::collect_physical_nic_counters;
+use crate::socks5_udp::{
+    bind_loopback_udp_matching, check_proxy_udp_target_allowed, encode_socks5_udp_datagram,
+    is_transient_udp_recv_err, parse_socks5_udp_datagram, resolve_safe_udp_target_cached,
+    socks5_upstream_udp_associate, Socks5UdpAddr, MAX_SOCKS5_UDP_DATAGRAM_BYTES,
+};
 use crate::storage::atomic_write_str;
 use crate::yaml_engine::validate_rule_token;
 
@@ -32,6 +37,7 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HTTP_HEADER_BYTES: usize = 32 * 1024;
 const RELAY_BUF_SIZE: usize = 16 * 1024;
+const UDP_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub(crate) struct LegState {
@@ -205,29 +211,35 @@ impl MuxSchedulerState {
         } else {
             // Anti-starvation dynamic scheduler:
             // 1. Avoid legs already carrying heavy flows to the same target origin.
-            let min_target_heavy = healthy
-                .iter()
-                .map(|&i| {
-                    self.legs[i]
-                        .heavy_flows_by_target
-                        .get(target_origin)
-                        .copied()
-                        .unwrap_or(0)
-                })
-                .min()
-                .unwrap_or(0);
-            let pool: Vec<usize> = healthy
-                .iter()
-                .copied()
-                .filter(|&i| {
-                    self.legs[i]
-                        .heavy_flows_by_target
-                        .get(target_origin)
-                        .copied()
-                        .unwrap_or(0)
-                        == min_target_heavy
-                })
-                .collect();
+            // Skip per-origin hard exclusion for the shared "udp:assoc" bucket so one >=64 KiB
+            // UDP session does not override weighted scheduling across unrelated UDP clients.
+            let pool: Vec<usize> = if target_origin == "udp:assoc" {
+                healthy.clone()
+            } else {
+                let min_target_heavy = healthy
+                    .iter()
+                    .map(|&i| {
+                        self.legs[i]
+                            .heavy_flows_by_target
+                            .get(target_origin)
+                            .copied()
+                            .unwrap_or(0)
+                    })
+                    .min()
+                    .unwrap_or(0);
+                healthy
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        self.legs[i]
+                            .heavy_flows_by_target
+                            .get(target_origin)
+                            .copied()
+                            .unwrap_or(0)
+                            == min_target_heavy
+                    })
+                    .collect()
+            };
 
             // 2. Enforce 1 / (2 * N) minimum probe share floor across healthy legs when not in heavy collision fallback.
             let n = healthy.len() as u64;
@@ -337,12 +349,18 @@ impl MuxSchedulerState {
         winner
     }
 
-    pub(crate) fn record_success(&mut self, leg_id: &str, rtt_ms: u64) {
+    pub(crate) fn record_success_opt(&mut self, leg_id: &str, rtt_ms: Option<u64>) {
         if let Some(leg) = self.legs.iter_mut().find(|l| l.config.id == leg_id) {
             leg.consecutive_failures = 0;
             leg.quarantined_until_ms = 0;
-            leg.record_rtt_ms(rtt_ms);
+            if let Some(rtt) = rtt_ms {
+                leg.record_rtt_ms(rtt);
+            }
         }
+    }
+
+    pub(crate) fn record_success(&mut self, leg_id: &str, rtt_ms: u64) {
+        self.record_success_opt(leg_id, Some(rtt_ms));
     }
 
     pub(crate) fn record_failure(&mut self, leg_id: &str, now_ms: u64) {
@@ -358,9 +376,11 @@ impl MuxSchedulerState {
     pub(crate) fn promote_heavy(&mut self, leg_id: &str, target_origin: &str) {
         if let Some(leg) = self.legs.iter_mut().find(|l| l.config.id == leg_id) {
             leg.heavy_flows = leg.heavy_flows.saturating_add(1);
-            *leg.heavy_flows_by_target
-                .entry(target_origin.to_string())
-                .or_insert(0) += 1;
+            if target_origin != "udp:assoc" {
+                *leg.heavy_flows_by_target
+                    .entry(target_origin.to_string())
+                    .or_insert(0) += 1;
+            }
         }
     }
 
@@ -369,11 +389,13 @@ impl MuxSchedulerState {
             leg.active_flows = leg.active_flows.saturating_sub(1);
             if was_heavy {
                 leg.heavy_flows = leg.heavy_flows.saturating_sub(1);
-                if let Some(cnt) = leg.heavy_flows_by_target.get_mut(target_origin) {
-                    if *cnt <= 1 {
-                        leg.heavy_flows_by_target.remove(target_origin);
-                    } else {
-                        *cnt -= 1;
+                if target_origin != "udp:assoc" {
+                    if let Some(cnt) = leg.heavy_flows_by_target.get_mut(target_origin) {
+                        if *cnt <= 1 {
+                            leg.heavy_flows_by_target.remove(target_origin);
+                        } else {
+                            *cnt -= 1;
+                        }
                     }
                 }
             }
@@ -511,19 +533,7 @@ pub(crate) fn is_blocked_target_ip(ip: IpAddr, allow_loopback: bool) -> bool {
     if allow_loopback {
         return false;
     }
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            o[0] == 127 || o[0] == 0
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                let o = mapped.octets();
-                return o[0] == 127 || o[0] == 0;
-            }
-            v6.is_loopback() || v6.is_unspecified()
-        }
-    }
+    crate::socks5_udp::is_loopback_or_unspecified_ip(ip)
 }
 
 pub(crate) fn is_blocked_target_host(
@@ -560,10 +570,7 @@ pub(crate) fn is_blocked_target_host(
 }
 
 fn is_loopback_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(|m| m.is_loopback()).unwrap_or(v6.is_loopback()),
-    }
+    crate::socks5_udp::is_loopback_ip_strict(ip)
 }
 
 #[cfg(target_os = "windows")]
@@ -592,6 +599,449 @@ fn bind_socket_to_interface(socket: &TcpSocket, if_index: u32, is_ipv6: bool) ->
             if_index, rc, wsa_err
         ));
     }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn bind_udp_socket_to_interface(
+    socket: &UdpSocket,
+    if_index: u32,
+    is_ipv6: bool,
+) -> Result<(), String> {
+    if if_index == 0 {
+        return Ok(());
+    }
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock::{
+        setsockopt, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, IP_UNICAST_IF, SOCKET,
+    };
+
+    let raw = SOCKET(socket.as_raw_socket() as usize);
+    let (level, optname, optval) = if is_ipv6 {
+        (IPPROTO_IPV6.0, IPV6_UNICAST_IF, if_index.to_ne_bytes())
+    } else {
+        (IPPROTO_IP.0, IP_UNICAST_IF, if_index.to_be_bytes())
+    };
+    let rc = unsafe { setsockopt(raw, level, optname, Some(&optval)) };
+    if rc != 0 {
+        let wsa_err = unsafe { windows::Win32::Networking::WinSock::WSAGetLastError().0 };
+        return Err(format!(
+            "setsockopt 绑定 UDP 网卡 if_index={} 失败 (rc={}, wsa={})",
+            if_index, rc, wsa_err
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn bind_udp_socket_to_interface(
+    _socket: &UdpSocket,
+    _if_index: u32,
+    _is_ipv6: bool,
+) -> Result<(), String> {
+    Ok(())
+}
+
+enum MuxUdpBackend {
+    Proxy {
+        control: TcpStream,
+        relay_addr: SocketAddr,
+        socket: UdpSocket,
+    },
+    Direct {
+        if_index: u32,
+        out_v4: UdpSocket,
+        out_v6: Option<UdpSocket>,
+    },
+}
+
+struct MuxUdpOpenErr {
+    message: String,
+    leg_unhealthy: bool,
+}
+
+async fn open_mux_udp_backend_with_failover(
+    scheduler: &Arc<Mutex<MuxSchedulerState>>,
+) -> Result<(MuxUdpBackend, MuxFlowLease, Arc<AtomicU64>, Arc<AtomicU64>, bool, HashSet<u16>), String>
+{
+    let target_origin = "udp:assoc".to_string();
+    let (max_attempts, allow_loopback, blocked_ports) = {
+        let st = scheduler.lock().map_err(|_| "调度器锁异常".to_string())?;
+        let routable = st.legs.iter().filter(|l| l.is_routable()).count();
+        let retries = (st.failover_retries as usize).saturating_add(1);
+        (
+            routable.min(retries).max(1),
+            st.allow_loopback_targets_for_test,
+            st.blocked_ports.clone(),
+        )
+    };
+
+    let mut excluded = HashSet::new();
+    let mut last_err = String::new();
+    for _ in 0..max_attempts {
+        let now_ms = Utc::now().timestamp_millis().max(0) as u64;
+        let picked = {
+            let mut st = scheduler.lock().map_err(|_| "调度器锁异常".to_string())?;
+            st.pick_candidate(&target_origin, &excluded, now_ms)
+        };
+        let Some((leg_id, leg_cfg, upstream_port, tx_counter, rx_counter)) = picked else {
+            break;
+        };
+        excluded.insert(leg_id.clone());
+        let lease = MuxFlowLease::new(Arc::clone(scheduler), leg_id.clone(), target_origin.clone());
+        let start = Instant::now();
+
+        let opened: Result<(MuxUdpBackend, Option<u64>), MuxUdpOpenErr> = if leg_cfg.mode == "proxy" {
+            match upstream_port {
+                Some(up_port) => match socks5_upstream_udp_associate(up_port).await {
+                    Ok((control, relay_addr)) => {
+                        match bind_loopback_udp_matching(relay_addr).await {
+                            Ok(socket) => Ok((
+                                MuxUdpBackend::Proxy {
+                                    control,
+                                    relay_addr,
+                                    socket,
+                                },
+                                Some(start.elapsed().as_millis().max(1) as u64),
+                            )),
+                            Err(e) => Err(MuxUdpOpenErr {
+                                message: format!("绑定聚合代理 UDP 套接字失败: {}", e),
+                                leg_unhealthy: false,
+                            }),
+                        }
+                    }
+                    Err(e) => Err(MuxUdpOpenErr {
+                        leg_unhealthy: !e.command_unsupported,
+                        message: e.message,
+                    }),
+                },
+                None => Err(MuxUdpOpenErr {
+                    message: "代理支路未分配本地监听端口".to_string(),
+                    leg_unhealthy: true,
+                }),
+            }
+        } else {
+            match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
+                Ok(out_v4) => match bind_udp_socket_to_interface(&out_v4, leg_cfg.if_index, false) {
+                    Ok(()) => Ok((
+                        MuxUdpBackend::Direct {
+                            if_index: leg_cfg.if_index,
+                            out_v4,
+                            out_v6: None,
+                        },
+                        // Do not pollute shared TCP EWMA RTT with local UDP bind latency.
+                        None,
+                    )),
+                    Err(e) => Err(MuxUdpOpenErr {
+                        message: e,
+                        leg_unhealthy: true,
+                    }),
+                },
+                Err(e) => Err(MuxUdpOpenErr {
+                    message: format!("绑定聚合直连 UDP 套接字失败: {}", e),
+                    leg_unhealthy: false,
+                }),
+            }
+        };
+
+        match opened {
+            Ok((backend, rtt_opt)) => {
+                if let Ok(mut st) = scheduler.lock() {
+                    st.record_success_opt(&leg_id, rtt_opt);
+                }
+                return Ok((
+                    backend,
+                    lease,
+                    tx_counter,
+                    rx_counter,
+                    allow_loopback,
+                    blocked_ports,
+                ));
+            }
+            Err(fail) => {
+                if fail.leg_unhealthy {
+                    let fail_ts = Utc::now().timestamp_millis().max(0) as u64;
+                    if let Ok(mut st) = scheduler.lock() {
+                        st.record_failure(&leg_id, fail_ts);
+                    }
+                }
+                drop(lease);
+                last_err = fail.message;
+            }
+        }
+    }
+
+    Err(if last_err.is_empty() {
+        "没有可用的聚合 UDP 链路".to_string()
+    } else {
+        last_err
+    })
+}
+
+async fn handle_socks5_udp_associate(
+    mut client: TcpStream,
+    scheduler: Arc<Mutex<MuxSchedulerState>>,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let client_udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|e| format!("绑定聚合客户端 UDP 端口失败: {}", e))?;
+    let local_addr = client_udp
+        .local_addr()
+        .map_err(|e| format!("读取聚合客户端 UDP 端口失败: {}", e))?;
+    let open_res = tokio::select! {
+        _ = shutdown.changed() => return Ok(()),
+        r = open_mux_udp_backend_with_failover(&scheduler) => r,
+    };
+    let (mut backend, mut lease, tx_counter, rx_counter, allow_loopback, blocked_ports) =
+        match open_res {
+            Ok(ok) => ok,
+            Err(err) => {
+                let _ = client
+                    .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                    .await;
+                return Err(err);
+            }
+        };
+
+    let pb = local_addr.port().to_be_bytes();
+    client
+        .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, pb[0], pb[1]])
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut client_peer: Option<SocketAddr> = None;
+    let mut total_bytes: u64 = 0;
+    let mut cbuf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
+    let mut ubuf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
+    let mut ctrl_buf = [0u8; 64];
+    let mut up_ctrl_buf = [0u8; 64];
+    let idle = tokio::time::sleep(UDP_IDLE_TIMEOUT);
+    tokio::pin!(idle);
+
+    match &mut backend {
+        MuxUdpBackend::Proxy {
+            control,
+            relay_addr,
+            socket,
+        } => {
+            let up_relay = *relay_addr;
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = &mut idle => break,
+                    res = client.read(&mut ctrl_buf) => {
+                        match res {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    res = control.read(&mut up_ctrl_buf) => {
+                        match res {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    res = client_udp.recv_from(&mut cbuf) => {
+                        let (n, peer) = match res {
+                            Ok(v) => v,
+                            Err(e) if is_transient_udp_recv_err(&e) => continue,
+                            Err(_) => break,
+                        };
+                        if !peer.ip().is_loopback() {
+                            continue;
+                        }
+                        if let Some(locked) = client_peer {
+                            if locked != peer {
+                                continue;
+                            }
+                        }
+                        let Ok(pkt) = parse_socks5_udp_datagram(&cbuf[..n]) else {
+                            continue;
+                        };
+                        if !check_proxy_udp_target_allowed(&pkt.addr, pkt.port, allow_loopback, &blocked_ports) {
+                            continue;
+                        }
+                        if client_peer.is_none() {
+                            client_peer = Some(peer);
+                        }
+                        idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
+                        if socket.send_to(&cbuf[..n], up_relay).await.is_ok() {
+                            let len = pkt.payload.len() as u64;
+                            tx_counter.fetch_add(len, Ordering::Relaxed);
+                            total_bytes = total_bytes.saturating_add(len);
+                            if total_bytes >= HEAVY_FLOW_THRESHOLD_BYTES {
+                                lease.promote_heavy();
+                            }
+                        }
+                    }
+                    res = socket.recv_from(&mut ubuf) => {
+                        let (n, src) = match res {
+                            Ok(v) => v,
+                            Err(e) if is_transient_udp_recv_err(&e) => continue,
+                            Err(_) => break,
+                        };
+                        if src != up_relay {
+                            continue;
+                        }
+                        let Some(peer) = client_peer else {
+                            continue;
+                        };
+                        let Ok(pkt) = parse_socks5_udp_datagram(&ubuf[..n]) else {
+                            continue;
+                        };
+                        idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
+                        if client_udp.send_to(&ubuf[..n], peer).await.is_ok() {
+                            let len = pkt.payload.len() as u64;
+                            rx_counter.fetch_add(len, Ordering::Relaxed);
+                            total_bytes = total_bytes.saturating_add(len);
+                            if total_bytes >= HEAVY_FLOW_THRESHOLD_BYTES {
+                                lease.promote_heavy();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        MuxUdpBackend::Direct {
+            if_index,
+            out_v4,
+            out_v6,
+        } => {
+            let nic_if_index = *if_index;
+            let mut dns_cache = HashMap::new();
+            let mut v6buf: Vec<u8> = Vec::new();
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => break,
+                    _ = &mut idle => break,
+                    res = client.read(&mut ctrl_buf) => {
+                        match res {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    res = client_udp.recv_from(&mut cbuf) => {
+                        let (n, peer) = match res {
+                            Ok(v) => v,
+                            Err(e) if is_transient_udp_recv_err(&e) => continue,
+                            Err(_) => break,
+                        };
+                        if !peer.ip().is_loopback() {
+                            continue;
+                        }
+                        if let Some(locked) = client_peer {
+                            if locked != peer {
+                                continue;
+                            }
+                        }
+                        let Ok(pkt) = parse_socks5_udp_datagram(&cbuf[..n]) else {
+                            continue;
+                        };
+                        let Some(dest) = resolve_safe_udp_target_cached(
+                            &pkt.addr,
+                            pkt.port,
+                            None,
+                            &blocked_ports,
+                            allow_loopback,
+                            &mut dns_cache,
+                        ).await else {
+                            continue;
+                        };
+                        if client_peer.is_none() {
+                            client_peer = Some(peer);
+                        }
+                        idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
+                        let sent = if dest.is_ipv6() {
+                            if out_v6.is_none() {
+                                if let Ok(s6) = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await {
+                                    if bind_udp_socket_to_interface(&s6, nic_if_index, true).is_ok() {
+                                        *out_v6 = Some(s6);
+                                        v6buf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
+                                    }
+                                }
+                            }
+                            if let Some(ref s6) = out_v6 {
+                                s6.send_to(&pkt.payload, dest).await.is_ok()
+                            } else {
+                                false
+                            }
+                        } else {
+                            out_v4.send_to(&pkt.payload, dest).await.is_ok()
+                        };
+                        if sent {
+                            let len = pkt.payload.len() as u64;
+                            tx_counter.fetch_add(len, Ordering::Relaxed);
+                            total_bytes = total_bytes.saturating_add(len);
+                            if total_bytes >= HEAVY_FLOW_THRESHOLD_BYTES {
+                                lease.promote_heavy();
+                            }
+                        }
+                    }
+                    res = out_v4.recv_from(&mut ubuf) => {
+                        let (n, src) = match res {
+                            Ok(v) => v,
+                            Err(e) if is_transient_udp_recv_err(&e) => continue,
+                            Err(_) => break,
+                        };
+                        let Some(peer) = client_peer else {
+                            continue;
+                        };
+                        idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
+                        if let Ok(wire) = encode_socks5_udp_datagram(
+                            &Socks5UdpAddr::from_socket_ip(src.ip()),
+                            src.port(),
+                            &ubuf[..n],
+                        ) {
+                            if client_udp.send_to(&wire, peer).await.is_ok() {
+                                let len = n as u64;
+                                rx_counter.fetch_add(len, Ordering::Relaxed);
+                                total_bytes = total_bytes.saturating_add(len);
+                                if total_bytes >= HEAVY_FLOW_THRESHOLD_BYTES {
+                                    lease.promote_heavy();
+                                }
+                            }
+                        }
+                    }
+                    res = async {
+                        match out_v6.as_ref() {
+                            Some(s6) => s6.recv_from(&mut v6buf).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let (n, src) = match res {
+                            Ok(v) => v,
+                            Err(e) if is_transient_udp_recv_err(&e) => continue,
+                            Err(_) => {
+                                *out_v6 = None;
+                                v6buf = Vec::new();
+                                continue;
+                            }
+                        };
+                        let Some(peer) = client_peer else {
+                            continue;
+                        };
+                        idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
+                        if let Ok(wire) = encode_socks5_udp_datagram(
+                            &Socks5UdpAddr::from_socket_ip(src.ip()),
+                            src.port(),
+                            &v6buf[..n],
+                        ) {
+                            if client_udp.send_to(&wire, peer).await.is_ok() {
+                                let len = n as u64;
+                                rx_counter.fetch_add(len, Ordering::Relaxed);
+                                total_bytes = total_bytes.saturating_add(len);
+                                if total_bytes >= HEAVY_FLOW_THRESHOLD_BYTES {
+                                    lease.promote_heavy();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    drop(lease);
     Ok(())
 }
 
@@ -947,6 +1397,7 @@ async fn bidirectional_copy_with_accounting(
 async fn handle_socks5_client(
     mut client: TcpStream,
     scheduler: Arc<Mutex<MuxSchedulerState>>,
+    shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
     let parsed = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         let mut hdr = [0u8; 2];
@@ -965,11 +1416,12 @@ async fn handle_socks5_client(
 
         let mut req_hdr = [0u8; 4];
         client.read_exact(&mut req_hdr).await.map_err(|e| e.to_string())?;
-        if req_hdr[0] != 0x05 || req_hdr[1] != 0x01 {
+        let cmd = req_hdr[1];
+        if req_hdr[0] != 0x05 || (cmd != 0x01 && cmd != 0x03) {
             let _ = client
                 .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await;
-            return Err("仅支持 SOCKS5 CONNECT".to_string());
+            return Err("仅支持 SOCKS5 CONNECT 或 UDP ASSOCIATE".to_string());
         }
         let host = match req_hdr[3] {
             0x01 => {
@@ -999,12 +1451,15 @@ async fn handle_socks5_client(
         let mut port_buf = [0u8; 2];
         client.read_exact(&mut port_buf).await.map_err(|e| e.to_string())?;
         let port = u16::from_be_bytes(port_buf);
-        Ok((host, port))
+        Ok((cmd, host, port))
     })
     .await
     .map_err(|_| "SOCKS5 握手超时".to_string())??;
 
-    let (host, port) = parsed;
+    let (cmd, host, port) = parsed;
+    if cmd == 0x03 {
+        return handle_socks5_udp_associate(client, scheduler, shutdown).await;
+    }
     let (allow_loopback, blocked_ports) = {
         let st = scheduler.lock().map_err(|_| "调度器锁异常".to_string())?;
         (st.allow_loopback_targets_for_test, st.blocked_ports.clone())
@@ -1250,7 +1705,11 @@ async fn handle_http_client(
     }
 }
 
-async fn handle_client_conn(client: TcpStream, scheduler: Arc<Mutex<MuxSchedulerState>>) {
+async fn handle_client_conn(
+    client: TcpStream,
+    scheduler: Arc<Mutex<MuxSchedulerState>>,
+    shutdown: watch::Receiver<bool>,
+) {
     let _ = client.set_nodelay(true);
     let mut first = [0u8; 1];
     let peeked = tokio::time::timeout(HANDSHAKE_TIMEOUT, client.peek(&mut first)).await;
@@ -1258,7 +1717,7 @@ async fn handle_client_conn(client: TcpStream, scheduler: Arc<Mutex<MuxScheduler
         return;
     }
     if first[0] == 0x05 {
-        let _ = handle_socks5_client(client, scheduler).await;
+        let _ = handle_socks5_client(client, scheduler, shutdown).await;
     } else {
         let _ = handle_http_client(client, scheduler).await;
     }
@@ -1282,6 +1741,8 @@ impl EphemeralMuxServer {
             .local_addr()
             .map_err(|e| format!("读取监听地址失败: {}", e))?;
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let child_shutdown = shutdown_rx.clone();
+        let conn_sem = Arc::new(tokio::sync::Semaphore::new(256));
         let sched_clone = Arc::clone(&scheduler);
         let accept_handle = tokio::spawn(async move {
             loop {
@@ -1294,9 +1755,15 @@ impl EphemeralMuxServer {
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, _)) => {
+                                let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                                    drop(stream);
+                                    continue;
+                                };
                                 let sc = Arc::clone(&sched_clone);
+                                let sd = child_shutdown.clone();
                                 tokio::spawn(async move {
-                                    handle_client_conn(stream, sc).await;
+                                    let _permit = permit;
+                                    handle_client_conn(stream, sc, sd).await;
                                 });
                             }
                             Err(_) => {
@@ -2101,5 +2568,267 @@ mod tests {
         let st = sched.lock().unwrap();
         assert_eq!(st.legs[0].consecutive_failures, 0);
         assert_eq!(st.legs[0].quarantined_until_ms, 0);
+    }
+
+    #[tokio::test]
+    async fn direct_udp_associate_echoes_accounts_bytes_and_tears_down() {
+        let echo_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let echo_addr = echo_sock.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            let mut b = [0u8; 2048];
+            if let Ok((n, peer)) = echo_sock.recv_from(&mut b).await {
+                let _ = echo_sock.send_to(&b[..n], peer).await;
+            }
+        });
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 0,
+            scheduler: "anti_starvation".to_string(),
+            failover_retries: 2,
+            quarantine_secs: 12,
+            legs: vec![LinkAggregationLeg {
+                id: "direct_u".to_string(),
+                label: "Direct UDP".to_string(),
+                nic_alias: String::new(),
+                if_index: 0,
+                mode: "direct".to_string(),
+                proxy_name: String::new(),
+                weight: 10,
+                enabled: true,
+            }],
+        };
+        let sched = Arc::new(Mutex::new(MuxSchedulerState::new(
+            &cfg,
+            &HashMap::new(),
+            HashSet::new(),
+            true,
+        )));
+        let mux = EphemeralMuxServer::bind(0, Arc::clone(&sched)).await.unwrap();
+        let (ctrl, relay) = socks5_upstream_udp_associate(mux.listen_addr.port())
+            .await
+            .unwrap();
+        let cli = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let wire = encode_socks5_udp_datagram(
+            &Socks5UdpAddr::Ipv4(Ipv4Addr::LOCALHOST),
+            echo_addr.port(),
+            b"mux-direct-udp",
+        )
+        .unwrap();
+        cli.send_to(&wire, relay).await.unwrap();
+        let mut rbuf = [0u8; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), cli.recv_from(&mut rbuf))
+            .await
+            .unwrap()
+            .unwrap();
+        let parsed = parse_socks5_udp_datagram(&rbuf[..n]).unwrap();
+        assert_eq!(parsed.payload, b"mux-direct-udp");
+        {
+            let st = sched.lock().unwrap();
+            assert_eq!(st.legs[0].tx_bytes.load(Ordering::Relaxed), 14);
+            assert_eq!(st.legs[0].rx_bytes.load(Ordering::Relaxed), 14);
+            assert_eq!(st.legs[0].active_flows, 1);
+            assert!(st.legs[0].ewma_rtt_ms.is_none(), "direct UDP bind must not skew TCP EWMA RTT");
+        }
+        drop(ctrl);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        {
+            let st = sched.lock().unwrap();
+            assert_eq!(st.legs[0].active_flows, 0);
+        }
+        mux.stop();
+        echo_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn proxy_udp_associate_fails_over_when_first_leg_dead() {
+        let closed_port = {
+            let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let up_tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let up_port = up_tcp.local_addr().unwrap().port();
+        let up_udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let up_udp_port = up_udp.local_addr().unwrap().port();
+
+        let up_task = tokio::spawn(async move {
+            let (mut sock, _) = up_tcp.accept().await.unwrap();
+            let mut g = [0u8; 3];
+            sock.read_exact(&mut g).await.unwrap();
+            sock.write_all(&[0x05, 0x00]).await.unwrap();
+            let mut req = [0u8; 10];
+            sock.read_exact(&mut req).await.unwrap();
+            assert_eq!(req[1], 0x03);
+            let pb = up_udp_port.to_be_bytes();
+            sock.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, pb[0], pb[1]])
+                .await
+                .unwrap();
+            let mut b = [0u8; 2048];
+            if let Ok((n, peer)) = up_udp.recv_from(&mut b).await {
+                let _ = up_udp.send_to(&b[..n], peer).await;
+            }
+            let mut eof = [0u8; 1];
+            let _ = sock.read(&mut eof).await;
+        });
+
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 0,
+            scheduler: "weighted_rr".to_string(),
+            failover_retries: 2,
+            quarantine_secs: 15,
+            legs: vec![mk_proxy_leg("dead", 20), mk_proxy_leg("ok", 1)],
+        };
+        let mut ports = HashMap::new();
+        ports.insert("dead".to_string(), closed_port);
+        ports.insert("ok".to_string(), up_port);
+
+        let sched = Arc::new(Mutex::new(MuxSchedulerState::new(
+            &cfg,
+            &ports,
+            HashSet::new(),
+            true,
+        )));
+        let mux = EphemeralMuxServer::bind(0, Arc::clone(&sched)).await.unwrap();
+        let (ctrl, relay) = socks5_upstream_udp_associate(mux.listen_addr.port())
+            .await
+            .unwrap();
+        let cli = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let wire = encode_socks5_udp_datagram(
+            &Socks5UdpAddr::Ipv4(Ipv4Addr::new(1, 1, 1, 1)),
+            53,
+            b"mux-proxy-udp",
+        )
+        .unwrap();
+        cli.send_to(&wire, relay).await.unwrap();
+        let mut rbuf = [0u8; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), cli.recv_from(&mut rbuf))
+            .await
+            .unwrap()
+            .unwrap();
+        let parsed = parse_socks5_udp_datagram(&rbuf[..n]).unwrap();
+        assert_eq!(parsed.payload, b"mux-proxy-udp");
+        {
+            let st = sched.lock().unwrap();
+            assert_eq!(st.legs[0].consecutive_failures, 1);
+            assert_eq!(st.legs[1].tx_bytes.load(Ordering::Relaxed), 13);
+            assert_eq!(st.legs[1].rx_bytes.load(Ordering::Relaxed), 13);
+        }
+        drop(ctrl);
+        mux.stop();
+        up_task.await.unwrap();
+    }
+
+    #[test]
+    fn udp_assoc_heavy_flow_keeps_weighted_scheduling_without_global_collision() {
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 17901,
+            scheduler: "anti_starvation".to_string(),
+            failover_retries: 2,
+            quarantine_secs: 12,
+            legs: vec![mk_proxy_leg("fast", 100), mk_proxy_leg("slow", 1)],
+        };
+        let mut ports = HashMap::new();
+        ports.insert("fast".to_string(), 19001);
+        ports.insert("slow".to_string(), 19002);
+        let mut st = MuxSchedulerState::new(&cfg, &ports, HashSet::new(), true);
+        st.legs[0].assigned_streams = 2;
+        st.legs[1].assigned_streams = 2;
+        st.promote_heavy("fast", "udp:assoc");
+        assert!(
+            st.legs[0].heavy_flows_by_target.is_empty(),
+            "udp:assoc must not populate heavy_flows_by_target"
+        );
+        // Weighted load score keeps heavy high-weight leg favored over loaded low-weight leg.
+        st.legs[1].active_flows = 1;
+        let picked = st.pick_candidate("udp:assoc", &HashSet::new(), 1000).unwrap();
+        assert_eq!(picked.0, "fast");
+        st.release_lease("fast", "udp:assoc", true);
+        assert_eq!(st.legs[0].heavy_flows, 0);
+    }
+
+    #[tokio::test]
+    async fn mux_stop_terminates_idle_udp_session_and_ipv6_proxy_relay_works() {
+        let up_tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let up_port = up_tcp.local_addr().unwrap().port();
+        let up_udp = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+        let up_udp_port = up_udp.local_addr().unwrap().port();
+        let up_task = tokio::spawn(async move {
+            let (mut sock, _) = up_tcp.accept().await.unwrap();
+            let mut g = [0u8; 3];
+            sock.read_exact(&mut g).await.unwrap();
+            sock.write_all(&[0x05, 0x00]).await.unwrap();
+            let mut req = [0u8; 10];
+            sock.read_exact(&mut req).await.unwrap();
+            let mut rep = vec![0x05, 0x00, 0x00, 0x04];
+            rep.extend_from_slice(&[0u8; 16]);
+            rep.extend_from_slice(&up_udp_port.to_be_bytes());
+            sock.write_all(&rep).await.unwrap();
+            let mut ub = [0u8; 2048];
+            if let Ok((n, peer)) = up_udp.recv_from(&mut ub).await {
+                let _ = up_udp.send_to(&ub[..n], peer).await;
+            }
+            let mut eof = [0u8; 1];
+            let _ = sock.read(&mut eof).await;
+        });
+
+        let cfg = LinkAggregationConfig {
+            enabled: true,
+            listen_port: 0,
+            scheduler: "weighted_rr".to_string(),
+            failover_retries: 1,
+            quarantine_secs: 10,
+            legs: vec![mk_proxy_leg("v6", 10)],
+        };
+        let mut ports = HashMap::new();
+        ports.insert("v6".to_string(), up_port);
+        let sched = Arc::new(Mutex::new(MuxSchedulerState::new(
+            &cfg,
+            &ports,
+            HashSet::from([17897u16]),
+            false,
+        )));
+        let mux = EphemeralMuxServer::bind(0, Arc::clone(&sched)).await.unwrap();
+        let (ctrl, relay) = socks5_upstream_udp_associate(mux.listen_addr.port())
+            .await
+            .unwrap();
+        let cli = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+
+        // Proxy UDP blocks loopback blocked_port when allow_loopback=false
+        let blocked_wire = encode_socks5_udp_datagram(
+            &Socks5UdpAddr::Ipv4(Ipv4Addr::LOCALHOST),
+            17897,
+            b"no",
+        )
+        .unwrap();
+        cli.send_to(&blocked_wire, relay).await.unwrap();
+        let mut rbuf = [0u8; 2048];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), cli.recv_from(&mut rbuf))
+                .await
+                .is_err()
+        );
+
+        // Allowed public IPv6 target echoes via IPv6 upstream [::1]:port
+        let ok_wire = encode_socks5_udp_datagram(
+            &Socks5UdpAddr::Ipv6("2001:db8::7".parse().unwrap()),
+            53,
+            b"mux-v6",
+        )
+        .unwrap();
+        cli.send_to(&ok_wire, relay).await.unwrap();
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), cli.recv_from(&mut rbuf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(parse_socks5_udp_datagram(&rbuf[..n]).unwrap().payload, b"mux-v6");
+        assert_eq!(sched.lock().unwrap().legs[0].active_flows, 1);
+
+        // mux.stop() must release active_flows promptly even while TCP ctrl stays open!
+        mux.stop();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(sched.lock().unwrap().legs[0].active_flows, 0);
+        drop(ctrl);
+        up_task.await.unwrap();
     }
 }

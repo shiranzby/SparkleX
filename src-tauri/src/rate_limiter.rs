@@ -10,7 +10,8 @@ use tokio::task::JoinHandle;
 
 use crate::models::{AppProxyRule, RouteTarget};
 use crate::socks5_udp::{
-    encode_socks5_udp_datagram, parse_socks5_udp_datagram, socks5_upstream_udp_associate,
+    bind_loopback_udp_matching, encode_socks5_udp_datagram, is_transient_udp_recv_err,
+    parse_socks5_udp_datagram, resolve_safe_udp_target_cached, socks5_upstream_udp_associate,
     Socks5UdpAddr, MAX_SOCKS5_UDP_DATAGRAM_BYTES,
 };
 
@@ -285,17 +286,18 @@ async fn socks5_upstream_connect(
 }
 
 fn is_loopback_target(host: &str) -> bool {
-    let norm = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if norm == "localhost" {
+    let norm = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if norm == "localhost" || norm.ends_with(".localhost") {
         return true;
     }
-    match norm.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.is_loopback(),
-        Ok(IpAddr::V6(v6)) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-        Err(_) => false,
-    }
+    norm.parse::<IpAddr>()
+        .map(crate::socks5_udp::is_loopback_ip_strict)
+        .unwrap_or(false)
 }
 
 async fn pump_throttled<R, W>(
@@ -385,68 +387,6 @@ async fn dial_safe_direct_target(
     ))
 }
 
-async fn resolve_safe_udp_target(
-    addr: &Socks5UdpAddr,
-    port: u16,
-    relay_port: u16,
-    blocked_ports: &std::collections::HashSet<u16>,
-    allow_loopback_for_test: bool,
-) -> Option<SocketAddr> {
-    let host = addr.host_string();
-    if port == 0 {
-        return None;
-    }
-    if !allow_loopback_for_test
-        && ((port == relay_port && is_loopback_target(&host))
-            || (blocked_ports.contains(&port) && is_loopback_target(&host))
-            || crate::multipath_mux::is_blocked_target_host(&host, port, false, blocked_ports))
-    {
-        return None;
-    }
-    match addr {
-        Socks5UdpAddr::Ipv4(v4) => {
-            let ip = IpAddr::V4(*v4);
-            if !allow_loopback_for_test
-                && (crate::multipath_mux::is_blocked_target_ip(ip, false)
-                    || (blocked_ports.contains(&port) && ip.is_loopback()))
-            {
-                return None;
-            }
-            Some(SocketAddr::new(ip, port))
-        }
-        Socks5UdpAddr::Ipv6(v6) => {
-            let ip = IpAddr::V6(*v6);
-            if !allow_loopback_for_test
-                && (crate::multipath_mux::is_blocked_target_ip(ip, false)
-                    || (blocked_ports.contains(&port) && ip.is_loopback()))
-            {
-                return None;
-            }
-            Some(SocketAddr::new(ip, port))
-        }
-        Socks5UdpAddr::Domain(domain) => {
-            let clean = domain.trim().trim_end_matches('.');
-            let resolved: Vec<SocketAddr> = tokio::time::timeout(
-                Duration::from_secs(5),
-                tokio::net::lookup_host((clean, port)),
-            )
-            .await
-            .ok()?
-            .ok()?
-            .collect();
-            for sa in &resolved {
-                if !allow_loopback_for_test
-                    && (crate::multipath_mux::is_blocked_target_ip(sa.ip(), false)
-                        || (blocked_ports.contains(&sa.port()) && sa.ip().is_loopback()))
-                {
-                    return None;
-                }
-            }
-            resolved.into_iter().next()
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn handle_udp_associate(
     mut client: TcpStream,
@@ -464,6 +404,7 @@ async fn handle_udp_associate(
             .await;
         return;
     };
+    let client_udp = Arc::new(client_udp);
     let Ok(local_addr) = client_udp.local_addr() else {
         let _ = client
             .write_all(&[0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -485,21 +426,70 @@ async fn handle_udp_associate(
     ];
 
     if let Some(up_port) = upstream_port {
-        let Ok((mut up_ctrl, up_relay_addr)) = socks5_upstream_udp_associate(up_port).await else {
+        let up_res = tokio::select! {
+            _ = shutdown.changed() => return,
+            r = socks5_upstream_udp_associate(up_port) => r,
+        };
+        let Ok((mut up_ctrl, up_relay_addr)) = up_res else {
             let _ = client
                 .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await;
             return;
         };
-        let Ok(upstream_udp) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await else {
+        let Ok(upstream_udp) = bind_loopback_udp_matching(up_relay_addr).await else {
             let _ = client
                 .write_all(&[0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await;
             return;
         };
+        let upstream_udp = Arc::new(upstream_udp);
         if client.write_all(&reply).await.is_err() {
             return;
         }
+        // Decoupled bounded queues avoid head-of-line blocking when upload/download buckets sleep.
+        let (up_tx, mut up_rx) = tokio::sync::mpsc::channel::<(Vec<u8>, usize)>(16);
+        let (down_tx, mut down_rx) = tokio::sync::mpsc::channel::<(Vec<u8>, usize, SocketAddr)>(16);
+        let mut up_sd = shutdown.clone();
+        let up_sock = Arc::clone(&upstream_udp);
+        let up_task = tokio::spawn(async move {
+            loop {
+                let item = tokio::select! {
+                    _ = up_sd.changed() => break,
+                    v = up_rx.recv() => v,
+                };
+                let Some((wire, payload_len)) = item else {
+                    break;
+                };
+                if let Some(ref b) = up_bucket {
+                    tokio::select! {
+                        _ = up_sd.changed() => break,
+                        _ = b.acquire(payload_len) => {}
+                    }
+                }
+                let _ = up_sock.send_to(&wire, up_relay_addr).await;
+            }
+        });
+        let mut dn_sd = shutdown.clone();
+        let dn_sock = Arc::clone(&client_udp);
+        let dn_task = tokio::spawn(async move {
+            loop {
+                let item = tokio::select! {
+                    _ = dn_sd.changed() => break,
+                    v = down_rx.recv() => v,
+                };
+                let Some((wire, payload_len, peer)) = item else {
+                    break;
+                };
+                if let Some(ref b) = down_bucket {
+                    tokio::select! {
+                        _ = dn_sd.changed() => break,
+                        _ = b.acquire(payload_len) => {}
+                    }
+                }
+                let _ = dn_sock.send_to(&wire, peer).await;
+            }
+        });
+
         let mut client_peer: Option<SocketAddr> = None;
         let mut cbuf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
         let mut ubuf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
@@ -525,32 +515,36 @@ async fn handle_udp_associate(
                     }
                 }
                 res = client_udp.recv_from(&mut cbuf) => {
-                    let Ok((n, peer)) = res else {
-                        break;
+                    let (n, peer) = match res {
+                        Ok(v) => v,
+                        Err(e) if is_transient_udp_recv_err(&e) => continue,
+                        Err(_) => break,
                     };
                     if !peer.ip().is_loopback() {
                         continue;
                     }
-                    match client_peer {
-                        None => client_peer = Some(peer),
-                        Some(locked) if locked != peer => continue,
-                        Some(_) => {}
+                    if let Some(locked) = client_peer {
+                        if locked != peer {
+                            continue;
+                        }
                     }
                     let Ok(pkt) = parse_socks5_udp_datagram(&cbuf[..n]) else {
                         continue;
                     };
-                    idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
-                    if let Some(ref b) = up_bucket {
-                        tokio::select! {
-                            _ = shutdown.changed() => break,
-                            _ = b.acquire(pkt.payload.len()) => {}
-                        }
+                    if pkt.port == 0 {
+                        continue;
                     }
-                    let _ = upstream_udp.send_to(&cbuf[..n], up_relay_addr).await;
+                    if client_peer.is_none() {
+                        client_peer = Some(peer);
+                    }
+                    idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
+                    let _ = up_tx.try_send((cbuf[..n].to_vec(), pkt.payload.len()));
                 }
                 res = upstream_udp.recv_from(&mut ubuf) => {
-                    let Ok((n, src)) = res else {
-                        break;
+                    let (n, src) = match res {
+                        Ok(v) => v,
+                        Err(e) if is_transient_udp_recv_err(&e) => continue,
+                        Err(_) => break,
                     };
                     if src != up_relay_addr {
                         continue;
@@ -562,16 +556,14 @@ async fn handle_udp_associate(
                         continue;
                     };
                     idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
-                    if let Some(ref b) = down_bucket {
-                        tokio::select! {
-                            _ = shutdown.changed() => break,
-                            _ = b.acquire(pkt.payload.len()) => {}
-                        }
-                    }
-                    let _ = client_udp.send_to(&ubuf[..n], peer).await;
+                    let _ = down_tx.try_send((ubuf[..n].to_vec(), pkt.payload.len(), peer));
                 }
             }
         }
+        drop(up_tx);
+        drop(down_tx);
+        up_task.abort();
+        dn_task.abort();
         return;
     }
 
@@ -582,15 +574,59 @@ async fn handle_udp_associate(
             .await;
         return;
     };
-    let mut out_v6: Option<UdpSocket> = None;
+    let out_v4 = Arc::new(out_v4);
+    let mut out_v6: Option<Arc<UdpSocket>> = None;
+    let mut v6buf: Vec<u8> = Vec::new();
     if client.write_all(&reply).await.is_err() {
         return;
     }
 
+    let (up_tx, mut up_rx) = tokio::sync::mpsc::channel::<(Vec<u8>, SocketAddr, Arc<UdpSocket>)>(16);
+    let (down_tx, mut down_rx) = tokio::sync::mpsc::channel::<(Vec<u8>, usize, SocketAddr)>(16);
+    let mut up_sd = shutdown.clone();
+    let up_task = tokio::spawn(async move {
+        loop {
+            let item = tokio::select! {
+                _ = up_sd.changed() => break,
+                v = up_rx.recv() => v,
+            };
+            let Some((payload, dest, sock)) = item else {
+                break;
+            };
+            if let Some(ref b) = up_bucket {
+                tokio::select! {
+                    _ = up_sd.changed() => break,
+                    _ = b.acquire(payload.len()) => {}
+                }
+            }
+            let _ = sock.send_to(&payload, dest).await;
+        }
+    });
+    let mut dn_sd = shutdown.clone();
+    let dn_sock = Arc::clone(&client_udp);
+    let dn_task = tokio::spawn(async move {
+        loop {
+            let item = tokio::select! {
+                _ = dn_sd.changed() => break,
+                v = down_rx.recv() => v,
+            };
+            let Some((wire, payload_len, peer)) = item else {
+                break;
+            };
+            if let Some(ref b) = down_bucket {
+                tokio::select! {
+                    _ = dn_sd.changed() => break,
+                    _ = b.acquire(payload_len) => {}
+                }
+            }
+            let _ = dn_sock.send_to(&wire, peer).await;
+        }
+    });
+
     let mut client_peer: Option<SocketAddr> = None;
+    let mut dns_cache = HashMap::new();
     let mut cbuf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
     let mut v4buf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
-    let mut v6buf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
     let mut ctrl_buf = [0u8; 64];
     let idle = tokio::time::sleep(UDP_IDLE_TIMEOUT);
     tokio::pin!(idle);
@@ -606,67 +642,71 @@ async fn handle_udp_associate(
                 }
             }
             res = client_udp.recv_from(&mut cbuf) => {
-                let Ok((n, peer)) = res else {
-                    break;
+                let (n, peer) = match res {
+                    Ok(v) => v,
+                    Err(e) if is_transient_udp_recv_err(&e) => continue,
+                    Err(_) => break,
                 };
                 if !peer.ip().is_loopback() {
                     continue;
                 }
-                match client_peer {
-                    None => client_peer = Some(peer),
-                    Some(locked) if locked != peer => continue,
-                    Some(_) => {}
+                if let Some(locked) = client_peer {
+                    if locked != peer {
+                        continue;
+                    }
                 }
                 let Ok(pkt) = parse_socks5_udp_datagram(&cbuf[..n]) else {
                     continue;
                 };
-                let Some(dest) = resolve_safe_udp_target(
+                let Some(dest) = resolve_safe_udp_target_cached(
                     &pkt.addr,
                     pkt.port,
-                    relay_port,
+                    Some(relay_port),
                     &blocked_ports,
                     allow_loopback_for_test,
+                    &mut dns_cache,
                 ).await else {
                     continue;
                 };
-                idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
-                if let Some(ref b) = up_bucket {
-                    tokio::select! {
-                        _ = shutdown.changed() => break,
-                        _ = b.acquire(pkt.payload.len()) => {}
-                    }
+                if client_peer.is_none() {
+                    client_peer = Some(peer);
                 }
-                if dest.is_ipv6() {
-                    if out_v6.is_none() {
-                        out_v6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await.ok();
-                    }
+                idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
+                let out_sock = if dest.is_ipv6() {
                     if let Some(ref s6) = out_v6 {
-                        let _ = s6.send_to(&pkt.payload, dest).await;
+                        Arc::clone(s6)
+                    } else {
+                        match UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await {
+                            Ok(s6) => {
+                                let arc_s6 = Arc::new(s6);
+                                out_v6 = Some(Arc::clone(&arc_s6));
+                                v6buf = vec![0u8; MAX_SOCKS5_UDP_DATAGRAM_BYTES];
+                                arc_s6
+                            }
+                            Err(_) => continue,
+                        }
                     }
                 } else {
-                    let _ = out_v4.send_to(&pkt.payload, dest).await;
-                }
+                    Arc::clone(&out_v4)
+                };
+                let _ = up_tx.try_send((pkt.payload, dest, out_sock));
             }
             res = out_v4.recv_from(&mut v4buf) => {
-                let Ok((n, src)) = res else {
-                    continue;
+                let (n, src) = match res {
+                    Ok(v) => v,
+                    Err(e) if is_transient_udp_recv_err(&e) => continue,
+                    Err(_) => break,
                 };
                 let Some(peer) = client_peer else {
                     continue;
                 };
                 idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
-                if let Some(ref b) = down_bucket {
-                    tokio::select! {
-                        _ = shutdown.changed() => break,
-                        _ = b.acquire(n) => {}
-                    }
-                }
                 if let Ok(wire) = encode_socks5_udp_datagram(
                     &Socks5UdpAddr::from_socket_ip(src.ip()),
                     src.port(),
                     &v4buf[..n],
                 ) {
-                    let _ = client_udp.send_to(&wire, peer).await;
+                    let _ = down_tx.try_send((wire, n, peer));
                 }
             }
             res = async {
@@ -675,29 +715,33 @@ async fn handle_udp_associate(
                     None => std::future::pending().await,
                 }
             } => {
-                let Ok((n, src)) = res else {
-                    continue;
+                let (n, src) = match res {
+                    Ok(v) => v,
+                    Err(e) if is_transient_udp_recv_err(&e) => continue,
+                    Err(_) => {
+                        out_v6 = None;
+                        v6buf = Vec::new();
+                        continue;
+                    }
                 };
                 let Some(peer) = client_peer else {
                     continue;
                 };
                 idle.as_mut().reset(tokio::time::Instant::now() + UDP_IDLE_TIMEOUT);
-                if let Some(ref b) = down_bucket {
-                    tokio::select! {
-                        _ = shutdown.changed() => break,
-                        _ = b.acquire(n) => {}
-                    }
-                }
                 if let Ok(wire) = encode_socks5_udp_datagram(
                     &Socks5UdpAddr::from_socket_ip(src.ip()),
                     src.port(),
                     &v6buf[..n],
                 ) {
-                    let _ = client_udp.send_to(&wire, peer).await;
+                    let _ = down_tx.try_send((wire, n, peer));
                 }
             }
         }
     }
+    drop(up_tx);
+    drop(down_tx);
+    up_task.abort();
+    dn_task.abort();
 }
 
 async fn handle_client_conn(
@@ -707,11 +751,13 @@ async fn handle_client_conn(
     blocked_ports: Arc<std::collections::HashSet<u16>>,
     up_bucket: Option<Arc<AsyncTokenBucket>>,
     down_bucket: Option<Arc<AsyncTokenBucket>>,
-    shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
 ) {
-    let Ok(Ok((cmd, host, port))) =
-        tokio::time::timeout(Duration::from_secs(5), read_socks5_request(&mut client)).await
-    else {
+    let req_res = tokio::select! {
+        _ = shutdown.changed() => return,
+        r = tokio::time::timeout(Duration::from_secs(5), read_socks5_request(&mut client)) => r,
+    };
+    let Ok(Ok((cmd, host, port))) = req_res else {
         return;
     };
 
@@ -1229,6 +1275,91 @@ mod tests {
         drop(ctrl);
         let _ = tokio::time::timeout(Duration::from_secs(2), task).await.unwrap();
         let _ = tx.send(true);
+        up_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ipv6_upstream_udp_frag_drop_peer_lock_and_shutdown_teardown() {
+        let up_tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let up_port = up_tcp.local_addr().unwrap().port();
+        let up_udp = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+        let up_udp_port = up_udp.local_addr().unwrap().port();
+
+        let up_task = tokio::spawn(async move {
+            let (mut sock, _) = up_tcp.accept().await.unwrap();
+            let mut g = [0u8; 3];
+            sock.read_exact(&mut g).await.unwrap();
+            sock.write_all(&[0x05, 0x00]).await.unwrap();
+            let mut req = [0u8; 10];
+            sock.read_exact(&mut req).await.unwrap();
+            let mut rep = vec![0x05, 0x00, 0x00, 0x04];
+            rep.extend_from_slice(&[0u8; 16]);
+            rep.extend_from_slice(&up_udp_port.to_be_bytes());
+            sock.write_all(&rep).await.unwrap();
+            let mut ub = [0u8; 2048];
+            let echo_task = tokio::spawn(async move {
+                loop {
+                    match up_udp.recv_from(&mut ub).await {
+                        Ok((n, peer)) => {
+                            let _ = up_udp.send_to(&ub[..n], peer).await;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            let mut eof = [0u8; 1];
+            let _ = sock.read(&mut eof).await;
+            echo_task.abort();
+        });
+
+        let (ctrl, relay, tx, task) =
+            open_test_udp_assoc(19002, Some(up_port), vec![], 0, 0, false).await;
+
+        // 1. Rogue peer sends 1-byte garbage before valid client — must NOT steal peer lock
+        let rogue = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        rogue.send_to(b"x", relay).await.unwrap();
+
+        // 2. Valid client sends FRAG!=0 — must be dropped silently
+        let cli = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        cli.send_to(&[0x00, 0x00, 0x01, 0x01, 1, 1, 1, 1, 0, 53, b'x'], relay)
+            .await
+            .unwrap();
+        let mut rbuf = [0u8; 2048];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), cli.recv_from(&mut rbuf))
+                .await
+                .is_err()
+        );
+
+        // 3. Valid client sends IPv6 target over IPv6 upstream [::1]:port — must echo cleanly
+        let wire = encode_socks5_udp_datagram(
+            &Socks5UdpAddr::Ipv6("2001:db8::99".parse().unwrap()),
+            443,
+            b"v6-ok",
+        )
+        .unwrap();
+        cli.send_to(&wire, relay).await.unwrap();
+        let (rn, _) = tokio::time::timeout(Duration::from_secs(2), cli.recv_from(&mut rbuf))
+            .await
+            .unwrap()
+            .unwrap();
+        let parsed = parse_socks5_udp_datagram(&rbuf[..rn]).unwrap();
+        assert_eq!(parsed.payload, b"v6-ok");
+
+        // 4. Rogue spoof packet from different port after lock is ignored
+        rogue.send_to(&wire, relay).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), cli.recv_from(&mut rbuf))
+                .await
+                .is_err()
+        );
+
+        // 5. shutdown_tx.send(true) tears down idle UDP session immediately even while ctrl TCP is open
+        tx.send(true).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("UDP session must terminate promptly on shutdown");
+        drop(ctrl);
         up_task.await.unwrap();
     }
 }

@@ -1,9 +1,15 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 07:52:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · 预发布基线 `v0.1.1`） ｜ 自主级别：`L3` ｜ 当前阶段：`R59（v0.1.1）开源协议 GPL-3.0-or-later + NOTICE §7(b) 署名、全库隐私脱敏、Wave 6A MINOR 清零与公开仓初始化` ｜ 基线：`144 Rust 单测 + 69 Vitest + vite build`
+> 最后更新：`2026-12-22 08:10:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.2.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R60–R61（v0.2.0）纯 Rust RFC 1928 SOCKS5 UDP 中继双审通过并推送，继续推进 R62+` ｜ 基线：`154 Rust 单测 + 69 Vitest + vite build`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R59）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R61）
+
+- **第 60–61 轮（已通过 · P1 · `v0.2.0` · 双审 `7A #3` / `7B #2` approve）：自研旁路引擎 RFC 1928 SOCKS5 `UDP ASSOCIATE` 中继与统一 SSRF 守卫**
+  > 改动核心（R60 `9938a1e`）：新增零依赖 `src-tauri/src/socks5_udp.rs`（RFC 1928 §7 IPv4/IPv6/Domain 编解码、拒非零 RSV 与 `FRAG!=0`、`socks5_upstream_udp_associate` 禁非回环/非 IP 域名与 `rep=0x07` 标记、30s/128 条/2s DNS 缓存、`bind_loopback_udp_matching`、`is_transient_udp_recv_err`）；`rate_limiter.rs` 支持直连/上游 SOCKS5 `UDP ASSOCIATE`（上下行有界 `mpsc::channel(16)` 解耦限速消除队头阻塞、`client_peer` 后移至校验通过后、`v6buf` 懒分配与异常释放）；`yaml_engine.rs` `_sx_rate_*` 开启 `udp: true`
+  > 改动核心（R61 `v0.2.0`）：`multipath_mux.rs` 新增 `bind_udp_socket_to_interface`（`IP_UNICAST_IF`/`IPV6_UNICAST_IF`）、`Semaphore(256)` 并发上限、`shutdown_rx` 全链路透传、`handle_socks5_udp_associate`（直连/代理双模故障转移、RAII `MuxFlowLease`、TX/RX 计费与 ≥64 KiB 重流晋升，`"udp:assoc"` 跳过全局碰撞桶不破坏加权调度、`rep=0x07` 不误隔离整条支路、`Direct` 不污染 TCP `ewma_rtt_ms`）；统一收口 `is_loopback_or_unspecified_ip`/`is_loopback_ip_strict`（修复 `::1` 与弃用 IPv4-compatible `::127.0.0.1`/`::0.0.0.0` 全链路拦截）；`yaml_engine.rs` `_sx_multipath_mux` 开启 `udp: true` 并补 YAML 单测；三端版本同步 `0.2.0` 且 `Settings.tsx` 单源读取 `package.json` 版本号
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`cargo test --lib` **154/154**（6.15s）、`pnpm typecheck` 0 错、`pnpm test` **69/69**、`pnpm build` 2.41s（Rollup tree-shake 仅保留 `version` 字段）
+  > 独立双审：通过 — 首轮捕获并发上限/IPv6 上游/调度碰撞/队头阻塞并一次性修复；二轮 `7B #2` **`approve`**、`7A #2` 捕获 `::1` 回归；修复统一 SSRF helper 后三轮 **`7A #3: approve`**
 
 - **第 59 轮（已通过 · P0 · `v0.1.1`）：`GPL-3.0-or-later` + `NOTICE` §7(b) 强制署名、全库隐私脱敏、Wave 6A 剩余 MINOR 清零与公开仓库初始化**
   > 改动核心：`LICENSE`（GNU GPL-3.0 正文）与 `NOTICE`（依 GPL-3.0 第 7(b) 条款强制保留作者 `shiranzby` 与原始仓库链接）；`package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` 同步升至 `0.1.1` 并补齐 `GPL-3.0-or-later` 元数据；`Settings.tsx` 新增「关于 SparkleX 与开源许可」卡片与 Alpha 中性状态提示；全库源码/测试/文档清除个人公网 IP、城市、本地网卡名与本机盘符路径（RFC 5737 示例值、`et_mesh0`、`示例机场`）；清零 Wave 6A 全部 7 项 `MINOR`（`mihomo.rs` 非默认端口拦截与 2 MiB 流式读取上限、`Resources.tsx` `role="alert"` 与批量禁用及卸载守卫、`Dashboard.tsx` 跳转 `'customization'`、`openExternalUrl.ts` `new URL()` 严格校验并迁移 `IpPureInspector`/`Profiles`、`yaml_engine.rs` 移除非 mapping `geox-url` 与剥离 `proxy-providers`/`rule-providers` 保留名 `proxy`、`sparklex.test.tsx` `vi.spyOn` `finally` 还原）
