@@ -3030,7 +3030,7 @@ export function SettingsPage() {
                   size="xs"
                   role="group"
                   ariaLabel="默认分流引擎模式"
-                  value={settings.engineMode}
+                  value={settings.engineMode === 'onDemandTun' ? 'onDemandTun' : 'ruleInject'}
                   onChange={(v) => {
                     void patchSettings({ engineMode: v })
                       .then(() => refreshCore())
@@ -3038,7 +3038,6 @@ export function SettingsPage() {
                   }}
                   options={[
                     { value: 'ruleInject', label: '规则注入 (零驱动)' },
-                    { value: 'winDivert', label: 'WinDivert 透明' },
                     { value: 'onDemandTun', label: '按需 TUN' }
                   ]}
                 />

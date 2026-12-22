@@ -1428,6 +1428,7 @@ async fn save_settings_unlocked(
     }
 
     settings.system_proxy_mode = settings.effective_system_proxy_mode().to_string();
+    settings.normalize_engine_mode();
     crate::hotkeys::normalize_hotkey_config(&mut settings.hotkeys);
     let was_running = state.mihomo.status(base, &old_settings).running;
     if !path_changed && !settings_affect_runtime_yaml(&old_settings, &settings) {

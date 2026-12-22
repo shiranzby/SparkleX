@@ -1,6 +1,6 @@
 [package]
 name = "sparklex"
-version = "0.4.0"
+version = "0.4.1"
 description = "SparkleX - Windows Per-App & Chained Mihomo Proxy Manager"
 authors = ["shiranzby"]
 license = "GPL-3.0-or-later"

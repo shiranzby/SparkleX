@@ -531,7 +531,7 @@ export function ToolboxPage() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1" data-reorder-ignore="true">
             <div className="sx-card-subtle p-3.5 space-y-2">
-              <div className="text-xs font-semibold text-[var(--ink)]">安全修复与 WinDivert 状态</div>
+              <div className="text-xs font-semibold text-[var(--ink)]">安全修复与引擎状态</div>
               <div className="text-[11px] text-[var(--muted)]">{winDivert?.message}</div>
               <button
                 type="button"

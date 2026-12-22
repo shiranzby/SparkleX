@@ -93,8 +93,7 @@ export function Layout({ children }: { children: ReactNode }) {
     coreStatus,
     toast,
     clearToast,
-    notify,
-    winDivert
+    notify
   } = useAppStore()
 
   const [sidebarEditOpen, setSidebarEditOpen] = useState(false)
@@ -537,11 +536,6 @@ export function Layout({ children }: { children: ReactNode }) {
             {settings?.brandSubtitle?.trim() && (
               <span className="text-xs text-[var(--muted)] truncate hidden md:inline leading-none">
                 · {settings.brandSubtitle.trim()}
-              </span>
-            )}
-            {settings?.engineMode === 'winDivert' && winDivert?.running && (
-              <span className="hidden sm:inline-flex text-[11px] px-2.5 py-1 rounded-full bg-[var(--brand-soft)] text-[var(--brand-text)] font-medium shrink-0 items-center leading-none">
-                WinDivert 透明分流
               </span>
             )}
             {settings?.engineMode === 'onDemandTun' && (

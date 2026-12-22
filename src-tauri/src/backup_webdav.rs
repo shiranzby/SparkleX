@@ -254,6 +254,7 @@ pub fn restore_backup_bundle_with_policy(
         bundle.settings.hotkeys = crate::models::HotkeyConfig::default();
     }
     bundle.settings.advanced.normalize();
+    bundle.settings.normalize_engine_mode();
     bundle.settings.normalize_pac_fields();
     crate::hotkeys::normalize_hotkey_config(&mut bundle.settings.hotkeys);
     bundle.settings.floating_widget_x = bundle

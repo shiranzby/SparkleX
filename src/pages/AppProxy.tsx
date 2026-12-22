@@ -1041,9 +1041,7 @@ export function AppProxyPage() {
     }
   }
 
-  const isRuleInject =
-    (settings?.engineMode ?? 'ruleInject') === 'ruleInject' ||
-    (settings?.engineMode === 'winDivert' && !winDivert?.running)
+  const isRuleInject = (settings?.engineMode ?? 'ruleInject') !== 'onDemandTun'
   const activeKillSwitch = killSwitch && tunStrictAvailable
   const showRuleInjectBoundaryHint =
     isRuleInject && (includeChildren || cmdlinePattern.trim().length > 0 || activeKillSwitch)
@@ -1075,7 +1073,7 @@ export function AppProxyPage() {
           </div>
           <div className="text-xs text-[var(--muted)] mt-1">
             {winDivert?.message ||
-              '规则置顶注入保持物理网卡路由零侵入；WinDivert 2.2 可接管忽略系统代理的子进程与命令行。'}
+              '规则置顶注入保持物理网卡路由零侵入；如需接管忽略系统代理的子进程或系统级阻断，请切换为按需 TUN。'}
           </div>
         </div>
 
@@ -1084,11 +1082,10 @@ export function AppProxyPage() {
             size="xs"
             role="group"
             ariaLabel="分流拦截引擎"
-            value={settings?.engineMode ?? 'ruleInject'}
+            value={settings?.engineMode === 'onDemandTun' ? 'onDemandTun' : 'ruleInject'}
             onChange={(m) => void switchEngineMode(m)}
             options={[
               { value: 'ruleInject', label: '规则置顶注入' },
-              { value: 'winDivert', label: 'WinDivert 免TUN' },
               { value: 'onDemandTun', label: '按需 TUN' }
             ]}
           />
@@ -1496,7 +1493,7 @@ export function AppProxyPage() {
                         {rule?.cmdlinePattern && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--amber-bg)] text-[var(--amber-ink)] font-mono">
                             cmd: {rule.cmdlinePattern}
-                            {isRuleInject ? '（仅 WinDivert 生效）' : ''}
+                            {isRuleInject ? '（规则注入模式不匹配命令行）' : ''}
                           </span>
                         )}
                         {rule && ((rule.uploadLimitKbps ?? 0) > 0 || (rule.downloadLimitKbps ?? 0) > 0) && (
@@ -2262,17 +2259,17 @@ export function AppProxyPage() {
                 </div>
                 {cmdlinePattern.trim().length > 0 && (
                   <div>
-                    • 命令行过滤（<span className="font-mono">{cmdlinePattern.trim()}</span>）在 RuleInject 模式下不会生效：Mihomo 原生 PROCESS-* 规则仅识别可执行文件名/路径；需切换至 WinDivert 免 TUN 模式才可按命令行隔离。
+                    • 命令行过滤（<span className="font-mono">{cmdlinePattern.trim()}</span>）在 RuleInject 模式下不会生效：Mihomo 原生 PROCESS-* 规则仅识别可执行文件名/路径，仅保留该字段供未来驱动后端使用。
                   </div>
                 )}
                 {includeChildren && (
                   <div>
-                    • 子进程继承在 RuleInject 模式下仅匹配同进程名或同路径的连接；跨二进制子进程可开启 WinDivert 免 TUN 或在列表中按需勾选关联进程。
+                    • 子进程继承在 RuleInject 模式下仅匹配同进程名或同路径的连接；跨二进制子进程可切换按需 TUN 或在列表中按需勾选关联进程。
                   </div>
                 )}
                 {activeKillSwitch && (
                   <div>
-                    • 内核底层 Kill Switch 在 WinDivert / 按需 TUN 模式下提供系统级阻断兜底。
+                    • 内核底层 Kill Switch 仅在按需 TUN 模式下提供系统级阻断兜底。
                   </div>
                 )}
               </div>

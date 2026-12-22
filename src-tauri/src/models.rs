@@ -988,6 +988,12 @@ impl AppSettings {
         }
     }
 
+    pub fn normalize_engine_mode(&mut self) {
+        if matches!(self.engine_mode, EngineMode::WinDivert) {
+            self.engine_mode = EngineMode::RuleInject;
+        }
+    }
+
     pub fn normalize_pac_fields(&mut self) {
         self.system_proxy_mode = self.effective_system_proxy_mode().to_string();
         if self.pac_port < 1024 || self.pac_port == 65535 {
