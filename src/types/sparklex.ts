@@ -1568,3 +1568,31 @@ export interface ServiceStatusSnapshot {
   message: string
   canManage: boolean
 }
+
+export type OverrideKind = 'yaml' | 'js'
+export type OverrideScope = 'global' | 'profile'
+
+export interface OverrideItem {
+  id: string
+  name: string
+  kind: OverrideKind
+  scope: OverrideScope
+  profileId: string | null
+  enabled: boolean
+  order: number
+  updatedAt: string
+  lastError: string | null
+}
+
+export interface OverrideStore {
+  items: OverrideItem[]
+}
+
+export interface OverrideDiffPreview {
+  beforeLines: number
+  afterLines: number
+  diff: string
+  truncated: boolean
+  appliedIds: string[]
+  skipped: string[]
+}

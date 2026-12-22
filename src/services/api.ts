@@ -32,6 +32,9 @@ import {
   type NodeMonitorSnapshot,
   type OverlayMeshConfig,
   type OverlayMeshSnapshot,
+  type OverrideDiffPreview,
+  type OverrideItem,
+  type OverrideStore,
   type ParsedRuleRow,
   type ProfileStore,
   type ProxiesSnapshot,
@@ -2200,8 +2203,129 @@ export const api = {
       message: '已卸载 SparkleXService（浏览器预览模拟）',
       canManage: true
     }
+  },
+
+  async listOverrides(): Promise<OverrideStore> {
+    if (isTauriEnv()) return tauriInvoke('list_overrides_cmd')
+    return structuredClone(mockOverrides)
+  },
+
+  async getOverrideContent(id: string): Promise<string> {
+    if (isTauriEnv()) return tauriInvoke('get_override_content_cmd', { id })
+    return mockOverrideContents[id] ?? ''
+  },
+
+  async saveOverride(item: OverrideItem, content: string): Promise<OverrideStore> {
+    if (isTauriEnv()) return tauriInvoke('save_override_cmd', { item, content })
+    const cleanName = item.name.trim()
+    if (!cleanName || Array.from(cleanName).length > 80) {
+      throw new Error('覆写名称长度必须为 1–80 字符')
+    }
+    if (item.scope === 'profile' && !item.profileId) {
+      throw new Error('单订阅作用域覆写必须指定 profileId')
+    }
+    const existingIdx = mockOverrides.items.findIndex((i) => i.id === item.id)
+    if (existingIdx < 0 && mockOverrides.items.length >= 32) {
+      throw new Error('配置覆写数量不能超过 32 条')
+    }
+    const nextItem: OverrideItem = {
+      ...item,
+      name: cleanName,
+      profileId: item.scope === 'profile' ? item.profileId : null,
+      updatedAt: new Date().toISOString(),
+      lastError: null,
+      order:
+        item.order ||
+        (existingIdx >= 0
+          ? mockOverrides.items[existingIdx].order
+          : mockOverrides.items.reduce((m, x) => Math.max(m, x.order), 0) + 1)
+    }
+    if (existingIdx >= 0) mockOverrides.items[existingIdx] = nextItem
+    else mockOverrides.items.push(nextItem)
+    mockOverrides.items.sort((a, b) => a.order - b.order)
+    mockOverrideContents[item.id] = content
+    return structuredClone(mockOverrides)
+  },
+
+  async toggleOverrideEnabled(id: string, enabled: boolean): Promise<OverrideStore> {
+    if (isTauriEnv()) return tauriInvoke('toggle_override_enabled_cmd', { id, enabled })
+    const target = mockOverrides.items.find((i) => i.id === id)
+    if (!target) throw new Error(`未找到配置覆写: ${id}`)
+    target.enabled = enabled
+    target.updatedAt = new Date().toISOString()
+    if (!enabled) target.lastError = null
+    return structuredClone(mockOverrides)
+  },
+
+  async deleteOverride(id: string): Promise<OverrideStore> {
+    if (isTauriEnv()) return tauriInvoke('delete_override_cmd', { id })
+    mockOverrides.items = mockOverrides.items.filter((i) => i.id !== id)
+    delete mockOverrideContents[id]
+    for (const key of Object.keys(mockOverrideRendered)) {
+      if (key.startsWith(`${id}--`)) delete mockOverrideRendered[key]
+    }
+    return structuredClone(mockOverrides)
+  },
+
+  async reorderOverrides(orderedIds: string[]): Promise<OverrideStore> {
+    if (isTauriEnv()) return tauriInvoke('reorder_overrides_cmd', { orderedIds })
+    let order = 1
+    const placed = new Set<string>()
+    for (const id of orderedIds) {
+      const item = mockOverrides.items.find((x) => x.id === id)
+      if (item) {
+        item.order = order++
+        placed.add(id)
+      }
+    }
+    for (const item of mockOverrides.items) {
+      if (!placed.has(item.id)) item.order = order++
+    }
+    mockOverrides.items.sort((a, b) => a.order - b.order)
+    return structuredClone(mockOverrides)
+  },
+
+  async previewOverridesDiff(profileId?: string | null): Promise<OverrideDiffPreview> {
+    if (isTauriEnv()) {
+      return tauriInvoke('preview_overrides_diff_cmd', { profileId: profileId ?? null })
+    }
+    const matching = mockOverrides.items.filter(
+      (i) => i.enabled && (i.scope === 'global' || (profileId && i.profileId === profileId))
+    )
+    return {
+      beforeLines: 12,
+      afterLines: 12 + matching.length * 2,
+      diff:
+        matching.length === 0
+          ? '（无差异）'
+          : matching
+              .map((m) => `+    # [${m.kind.toUpperCase()}] ${m.name} (${m.scope})`)
+              .join('\n'),
+      truncated: false,
+      appliedIds: matching.map((m) => m.id),
+      skipped: []
+    }
+  },
+
+  async saveOverrideRenderedYaml(
+    overrideId: string,
+    profileId: string,
+    renderedYaml: string
+  ): Promise<void> {
+    if (isTauriEnv()) {
+      return tauriInvoke('save_override_rendered_yaml_cmd', {
+        overrideId,
+        profileId,
+        renderedYaml
+      })
+    }
+    mockOverrideRendered[`${overrideId}--${profileId}`] = renderedYaml
   }
 }
+
+const mockOverrides: OverrideStore = { items: [] }
+const mockOverrideContents: Record<string, string> = {}
+const mockOverrideRendered: Record<string, string> = {}
 
 const MOCK_SOCKS5_BIND_WARNING =
   '注意：easytier-core --socks5 <port> 仅接受纯端口号（不支持 ip:port），默认无鉴权监听全网卡 0.0.0.0:<port>；在公共或不可信局域网请通过 Windows 防火墙仅放行本机回环或受信任来源。'

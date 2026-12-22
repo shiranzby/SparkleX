@@ -1,9 +1,15 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 10:35:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.5.1`） ｜ 自主级别：`L3` ｜ 当前阶段：`R69–R75（v0.5.1）WinDivert 占位收敛 + sparklex-service Named Pipe 服务双审通过，继续推进 Wave 8（R76+）` ｜ 基线：`166 Rust 单测 + 7 隔离集成 + 72 Vitest + 380 CDP`
+> 最后更新：`2026-12-22 10:56:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.6.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R76–R79（v0.6.0）YAML/JS 沙箱配置覆写双审通过，继续推进 R80+（零依赖 CodeEditor）` ｜ 基线：`168 Rust 单测 + 7 隔离集成 + 73 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R75）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R79）
+
+- **第 76–79 轮（已通过 · P1 · `v0.6.0` · 双审 `7A #3` / `7B #3` approve）：YAML 深度合并覆写 + CSP 安全零网络 JS Web Worker 沙箱**
+  > 改动核心：`src-tauri/src/overrides.rs` 新增 `OverrideKind`/`OverrideScope`/`OverrideItem`/`OverrideStore`/`OverrideDiffPreview`，支持 `+key` 前置、`key+` 追加、`-key` 删除与深度递归合并（上限 32 条、源码 2 MiB、渲染补丁 4 MiB、嵌套深度 16 / 节点 10,000 覆盖键与值），`reject_yaml_anchors_and_aliases` 按 `\n`/`\r`/`\u{0085}`/`\u{2028}`/`\u{2029}` 全换行切分封禁 YAML 锚点/别名炸弹（含多行引号、流式逗号与非 ASCII/点号锚点，放行 URL `?a=1&b=2` 与 Clash `*google*`/`*.lan` 通配符），全路径 `has_reparse_point_in_ancestry` + `read_regular_file_capped` + trimmed ID，JS 渲染补丁统一走 `merge_yaml_values` 合并且 `save_override_rendered_yaml` 校验 JS 条目存在性，`OverrideRollbackSnapshot` 补齐 `capture_index_only` 与 `<id>--*.yaml` 全量渲染快照；`commands.rs`/`lib.rs` 注册 8 条命令、`reconcile_and_apply_full_opts_for_profile` 透传显式 `active_profile_id_override`、全路径失败原子回滚、`save_settings_unlocked` 在 `raw=None` 时亦应用全局覆写
+  > 前端与沙箱：`src/utils/jsOverrideSandbox.ts` 零 `new Function`/零 `eval`（`tauri.conf.json` 仅追加 `worker-src blob:;`），`BLOCKED`（含 `WebTransport`）、`__sxPost`/`__sxStringify`/`__sxAdd` 封闭于独立块级作用域并在全原型链（至 `Object.prototype`）以 `configurable: false, writable: false` 封锁网络/IPC/`postMessage`/`addEventListener`/`removeEventListener`/`onmessage`，`computeConfigPatchObject` 顶层差量补丁 + UTF-8 4 MiB 封顶 + `1500ms` 强制 `terminate()`；新增 `src/components/OverridesManagerPanel.tsx` 并挂载 `Profiles.tsx`（`<CSelect>` 目标订阅、新建默认模板自动切换/编辑态锁定、`draftOrder` 同步、行内/沙箱 `role="alert"`/`status`、删除按钮 `--red-solid` 6.06:1 AA、`busy` 锁弹窗关闭），补齐 `api.ts` 8 方法与 Round 53 单测
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`cargo test --lib` **168/168**、`isolated_full_integration -- --test-threads=1` **7/7**（单测重跑瞬时漂移项零宿主漂移）、`pnpm typecheck` 0 错、`pnpm test` **73/73**（含 Round 53）、`pnpm build` 2.70s
+  > 独立双审：通过 — `7A #3` 捕获裸 `\r`/Unicode 换行绕过注释、`save_override`/`delete_override`/`save_override_rendered_yaml` 写索引失败未回滚、`WebTransport` 与 `__sxPost` 词法作用域暴露及 trimmed ID 等问题，修复复核后 **`7A #3: approve`** 与 **`7B #3: approve`**（0 CRITICAL / 0 MAJOR）
 
 - **第 69–75 轮（已通过 · P1 · `v0.5.1` · 双审 `7A #3` / `7B #3` approve）：WinDivert 占位收敛 + 可选 Windows Named Pipe `sparklex-service` 安全架构与诊断 UI**
   > 改动核心（R69 `16ecd27` / `v0.4.1`）：`models.rs`/`storage.rs`/`commands.rs`/`backup_webdav.rs` 自动将旧 `WinDivert` 迁移至诚实的 `RuleInject`；移除 `AppProxy.tsx`/`Settings.tsx`/`Layout.tsx` 中无效占位按钮与角标；`Toolbox.tsx` 卡片更名为「安全修复与引擎状态」；`windivert.rs`/`api.ts` 去除 CWD 相对驱动探测并收敛诚实状态文案

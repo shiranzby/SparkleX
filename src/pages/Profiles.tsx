@@ -24,6 +24,7 @@ import { CSelect, type CSelectOption } from '../components/CSelect'
 import { FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
 import { ModuleCustomizerPopover } from '../components/ModuleCustomizerPopover'
+import { OverridesManagerPanel } from '../components/OverridesManagerPanel'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { usePointerReorder } from '../hooks/usePointerReorder'
@@ -1371,6 +1372,13 @@ export function ProfilesPage() {
         })}
       </div>
 
+      {/* Runtime Overrides Manager (YAML Merge / Sandboxed JS) */}
+      <OverridesManagerPanel
+        activeProfileId={profiles.activeId}
+        profiles={profiles.profiles}
+        onApplied={syncAfterProfileMutation}
+      />
+
       {/* YAML / URL Import Modal */}
       <Modal
         open={importOpen}
@@ -1620,7 +1628,7 @@ export function ProfilesPage() {
             <button
               type="button"
               disabled={busy}
-              className="sx-btn sx-pressable bg-[var(--red)] text-white border-transparent hover:opacity-90"
+              className="sx-btn sx-pressable bg-[var(--red-solid)] text-white border-transparent hover:opacity-90"
               onClick={() => {
                 if (!deleteTarget) return
                 const id = deleteTarget.id

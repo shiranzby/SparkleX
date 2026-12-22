@@ -12,6 +12,7 @@ pub mod net_monitor;
 pub mod net_probes;
 pub mod node_monitor;
 pub mod overlay_mesh;
+pub mod overrides;
 pub mod pac_server;
 pub mod probe_worker;
 pub mod proxy_pool;
@@ -661,6 +662,14 @@ pub fn run() {
             commands::get_service_status_cmd,
             commands::install_sparklex_service_cmd,
             commands::uninstall_sparklex_service_cmd,
+            commands::list_overrides_cmd,
+            commands::get_override_content_cmd,
+            commands::save_override_cmd,
+            commands::toggle_override_enabled_cmd,
+            commands::delete_override_cmd,
+            commands::reorder_overrides_cmd,
+            commands::preview_overrides_diff_cmd,
+            commands::save_override_rendered_yaml_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {

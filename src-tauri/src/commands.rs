@@ -576,6 +576,36 @@ async fn reconcile_and_apply_full_opts(
     replay_selections: bool,
     ensure_companions_when_stopped: bool,
 ) -> Result<crate::config_guard::ApplyResult, String> {
+    reconcile_and_apply_full_opts_for_profile(
+        base,
+        raw_yaml,
+        settings,
+        chains,
+        rules,
+        user_rules,
+        state,
+        reconcile_mux,
+        replay_selections,
+        ensure_companions_when_stopped,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn reconcile_and_apply_full_opts_for_profile(
+    base: &Path,
+    raw_yaml: Option<&str>,
+    settings: &AppSettings,
+    chains: &[ChainedProxyRule],
+    rules: &[AppProxyRule],
+    user_rules: &[UserRuleOverride],
+    state: &AppState,
+    reconcile_mux: bool,
+    replay_selections: bool,
+    ensure_companions_when_stopped: bool,
+    active_profile_id_override: Option<Option<&str>>,
+) -> Result<crate::config_guard::ApplyResult, String> {
     let pool_cfg = load_proxy_pool(base);
     let mux_cfg = load_link_aggregation_config(base);
     let overlay_cfg = load_overlay_mesh_config(base);
@@ -597,8 +627,24 @@ async fn reconcile_and_apply_full_opts(
     if overlay_cfg.enabled && overlay_cfg.mode == "single_tun_userspace" && overlay_cfg.easytier_socks5_port >= 1024 {
         extra_excludes.push(overlay_cfg.easytier_socks5_port);
     }
+    let store_for_ovr = load_profile_store(base);
+    let active_pid_for_ovr = match active_profile_id_override {
+        Some(explicit) => explicit,
+        None => store_for_ovr.active_id.as_deref(),
+    };
+    let overridden_raw_owned = Some(
+        crate::overrides::apply_active_overrides_to_yaml(
+            base,
+            active_pid_for_ovr,
+            raw_yaml.unwrap_or(""),
+        )?
+        .0,
+    );
+    let effective_raw_yaml = overridden_raw_owned
+        .as_deref()
+        .filter(|s| !s.trim().is_empty());
     let outbounds = if settings.app_split_enabled {
-        resolve_app_rule_outbounds(raw_yaml, settings, chains, rules)
+        resolve_app_rule_outbounds(effective_raw_yaml, settings, chains, rules)
     } else {
         HashMap::new()
     };
@@ -613,7 +659,7 @@ async fn reconcile_and_apply_full_opts(
     };
     let apply_res = match safe_apply_runtime_config_with_extensions(
         base,
-        raw_yaml,
+        effective_raw_yaml,
         settings,
         chains,
         rules,
@@ -1551,9 +1597,18 @@ async fn save_settings_unlocked(
     let pool_cfg = load_proxy_pool(base);
     let mux_cfg = load_link_aggregation_config(base);
     let overlay_cfg = load_overlay_mesh_config(base);
+    let store_for_pre = load_profile_store(base);
+    let pre_raw_owned = Some(
+        crate::overrides::apply_active_overrides_to_yaml(
+            base,
+            store_for_pre.active_id.as_deref(),
+            raw.as_deref().unwrap_or(""),
+        )?
+        .0,
+    );
     let active_rate_bindings = state.rate_limiter.active_ports_map();
     let synthesized = build_runtime_yaml_with_extensions(
-        raw.as_deref(),
+        pre_raw_owned.as_deref().filter(|s| !s.trim().is_empty()),
         &settings,
         &chains,
         &rules,
@@ -1915,6 +1970,159 @@ pub async fn uninstall_sparklex_service_cmd() -> Result<crate::service_client::S
 }
 
 #[tauri::command]
+pub fn list_overrides_cmd() -> crate::overrides::OverrideStore {
+    let base = app_data_dir();
+    crate::overrides::load_overrides_store(&base)
+}
+
+#[tauri::command]
+pub fn get_override_content_cmd(id: String) -> Result<String, String> {
+    let base = app_data_dir();
+    crate::overrides::read_override_content(&base, &id)
+}
+
+#[tauri::command]
+pub async fn save_override_cmd(
+    item: crate::overrides::OverrideItem,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<crate::overrides::OverrideStore, String> {
+    let _tx = state.tx_lock.lock().await;
+    let base = app_data_dir();
+    let snap = crate::overrides::OverrideRollbackSnapshot::capture(
+        &base,
+        &item.id,
+        &[crate::overrides::OverrideKind::Yaml, crate::overrides::OverrideKind::Js],
+        None,
+    );
+    let store = match crate::overrides::save_override(&base, item, &content) {
+        Ok(s) => s,
+        Err(err) => {
+            snap.restore(&base);
+            return Err(err);
+        }
+    };
+    if let Err(err) = apply_current_state_unlocked(&base, &state).await {
+        snap.restore(&base);
+        return Err(format!("应用配置覆写失败，已回滚：{}", err));
+    }
+    Ok(store)
+}
+
+#[tauri::command]
+pub async fn toggle_override_enabled_cmd(
+    id: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::overrides::OverrideStore, String> {
+    let _tx = state.tx_lock.lock().await;
+    let base = app_data_dir();
+    let snap = crate::overrides::OverrideRollbackSnapshot::capture_index_only(&base);
+    let store = crate::overrides::toggle_override_enabled(&base, &id, enabled)?;
+    if let Err(err) = apply_current_state_unlocked(&base, &state).await {
+        snap.restore(&base);
+        return Err(format!("切换配置覆写状态失败，已回滚：{}", err));
+    }
+    Ok(store)
+}
+
+#[tauri::command]
+pub async fn delete_override_cmd(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<crate::overrides::OverrideStore, String> {
+    let _tx = state.tx_lock.lock().await;
+    let base = app_data_dir();
+    let snap = crate::overrides::OverrideRollbackSnapshot::capture(
+        &base,
+        &id,
+        &[crate::overrides::OverrideKind::Yaml, crate::overrides::OverrideKind::Js],
+        None,
+    );
+    let store = match crate::overrides::delete_override(&base, &id) {
+        Ok(s) => s,
+        Err(err) => {
+            snap.restore(&base);
+            return Err(err);
+        }
+    };
+    if let Err(err) = apply_current_state_unlocked(&base, &state).await {
+        snap.restore(&base);
+        return Err(format!("删除配置覆写后重应用失败，已回滚：{}", err));
+    }
+    Ok(store)
+}
+
+#[tauri::command]
+pub async fn reorder_overrides_cmd(
+    ordered_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<crate::overrides::OverrideStore, String> {
+    let _tx = state.tx_lock.lock().await;
+    let base = app_data_dir();
+    let snap = crate::overrides::OverrideRollbackSnapshot::capture_index_only(&base);
+    let store = crate::overrides::reorder_overrides(&base, &ordered_ids)?;
+    if let Err(err) = apply_current_state_unlocked(&base, &state).await {
+        snap.restore(&base);
+        return Err(format!("重排配置覆写后应用失败，已回滚：{}", err));
+    }
+    Ok(store)
+}
+
+#[tauri::command]
+pub fn preview_overrides_diff_cmd(
+    profile_id: Option<String>,
+) -> Result<crate::overrides::OverrideDiffPreview, String> {
+    let base = app_data_dir();
+    let pstore = load_profile_store(&base);
+    let pid = profile_id.or(pstore.active_id);
+    let raw_yaml = match pid.as_deref() {
+        Some(id) => {
+            let p = safe_profile_yaml_path(&base, id)?;
+            if crate::service_ipc::has_reparse_point_in_ancestry(&p) {
+                return Err("拒绝读取包含符号链接或重解析点的订阅文件".to_string());
+            }
+            let meta = fs::symlink_metadata(&p)
+                .map_err(|e| format!("读取订阅文件元数据失败: {}", e))?;
+            if !meta.file_type().is_file() || meta.len() > MAX_SUBSCRIPTION_BYTES as u64 {
+                return Err("订阅文件非法或超过 16 MiB 上限".to_string());
+            }
+            fs::read_to_string(&p).map_err(|e| format!("读取订阅文件失败: {}", e))?
+        }
+        None => String::new(),
+    };
+    crate::overrides::preview_effective_overrides(&base, pid.as_deref(), &raw_yaml)
+}
+
+#[tauri::command]
+pub async fn save_override_rendered_yaml_cmd(
+    override_id: String,
+    profile_id: String,
+    rendered_yaml: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let _tx = state.tx_lock.lock().await;
+    let base = app_data_dir();
+    let snap = crate::overrides::OverrideRollbackSnapshot::capture(
+        &base,
+        &override_id,
+        &[],
+        Some(&profile_id),
+    );
+    if let Err(err) =
+        crate::overrides::save_override_rendered_yaml(&base, &override_id, &profile_id, &rendered_yaml)
+    {
+        snap.restore(&base);
+        return Err(err);
+    }
+    if let Err(err) = apply_current_state_unlocked(&base, &state).await {
+        snap.restore(&base);
+        return Err(format!("应用 JS 覆写渲染补丁失败，已回滚：{}", err));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn get_font_inventory_cmd() -> FontInventory {
     let base = app_data_dir();
     let _ = ensure_dirs(&base);
@@ -1976,7 +2184,7 @@ async fn import_profile_yaml_with_quota(
         let chains = load_chains(base);
         let rules = load_app_rules(base);
         let user_rules = load_user_rules(base);
-        let res = reconcile_and_apply_full(
+        let res = reconcile_and_apply_full_opts_for_profile(
             base,
             Some(&yaml_content),
             &settings,
@@ -1984,6 +2192,10 @@ async fn import_profile_yaml_with_quota(
             &rules,
             &user_rules,
             state,
+            true,
+            true,
+            false,
+            Some(Some(id.as_str())),
         )
         .await?;
         state.windivert.update_plans(res.listener_plans);
@@ -2165,7 +2377,7 @@ async fn save_profile_yaml_with_quota(
         return Err("订阅配置已被移除，已取消更新写入".to_string());
     }
     if store.active_id.as_deref() == Some(clean_id.as_str()) {
-        let res = reconcile_and_apply_full(
+        let res = reconcile_and_apply_full_opts_for_profile(
             base,
             Some(&yaml_content),
             &settings,
@@ -2173,6 +2385,10 @@ async fn save_profile_yaml_with_quota(
             &rules,
             &user_rules,
             state,
+            true,
+            true,
+            false,
+            Some(Some(clean_id.as_str())),
         )
         .await?;
         state.windivert.update_plans(res.listener_plans);
@@ -2245,7 +2461,7 @@ pub async fn activate_profile_in_dir(
     let rules = load_app_rules(base);
     let user_rules = load_user_rules(base);
 
-    let res = reconcile_and_apply_full_inner(
+    let res = reconcile_and_apply_full_opts_for_profile(
         base,
         Some(&raw),
         &settings,
@@ -2255,6 +2471,8 @@ pub async fn activate_profile_in_dir(
         state,
         true,
         false,
+        false,
+        Some(Some(clean_id.as_str())),
     )
     .await?;
     state.windivert.update_plans(res.listener_plans);
@@ -2302,7 +2520,8 @@ pub async fn delete_profile_in_dir(
         let rules = load_app_rules(base);
         let user_rules = load_user_rules(base);
         let next_raw = active_raw_yaml(base, &store);
-        let res = reconcile_and_apply_full_inner(
+        let next_pid = store.active_id.as_deref();
+        let res = reconcile_and_apply_full_opts_for_profile(
             base,
             next_raw.as_deref(),
             &settings,
@@ -2312,11 +2531,14 @@ pub async fn delete_profile_in_dir(
             state,
             true,
             false,
+            false,
+            Some(next_pid),
         )
         .await?;
         state.windivert.update_plans(res.listener_plans);
     }
 
+    crate::overrides::cleanup_rendered_for_profile(base, clean_id);
     if yaml_path.exists() {
         fs::remove_file(&yaml_path)
             .map_err(|e| format!("删除订阅文件失败 {}: {}", yaml_path.display(), e))?;
