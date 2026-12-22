@@ -16,6 +16,8 @@ pub mod pac_server;
 pub mod probe_worker;
 pub mod proxy_pool;
 pub mod rate_limiter;
+pub mod service_client;
+pub mod service_ipc;
 pub mod socks5_udp;
 pub mod startup;
 pub mod storage;
@@ -656,6 +658,9 @@ pub fn run() {
             commands::save_floating_widget_position_cmd,
             commands::show_main_window_cmd,
             commands::cycle_proxy_mode_cmd,
+            commands::get_service_status_cmd,
+            commands::install_sparklex_service_cmd,
+            commands::uninstall_sparklex_service_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {

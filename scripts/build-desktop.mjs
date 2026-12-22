@@ -9,6 +9,7 @@ const rootDir = path.resolve(__dirname, '..')
 const releaseDir = path.join(rootDir, 'src-tauri', 'target', 'release')
 const depsDir = path.join(releaseDir, 'deps')
 const exePath = path.join(releaseDir, 'sparklex.exe')
+const serviceExePath = path.join(releaseDir, 'sparklex-service.exe')
 
 function runCommand(cmd, args, opts = {}) {
   const result = spawnSync(cmd, args, {
@@ -30,6 +31,9 @@ function runCommand(cmd, args, opts = {}) {
 
 if (process.platform === 'win32') {
   runCommand('cmd.exe', ['/d', '/s', '/c', 'pnpm tauri build --no-bundle'])
+  runCommand('cargo', ['build', '--release', '--bin', 'sparklex-service'], {
+    cwd: path.join(rootDir, 'src-tauri')
+  })
 } else {
   runCommand('pnpm', ['tauri', 'build', '--no-bundle'])
 }
@@ -46,6 +50,11 @@ if (process.platform === 'win32') {
     process.exit(1)
   }
   runCommand('icacls', [exePath, '/setintegritylevel', 'medium'])
+  if (!existsSync(serviceExePath)) {
+    console.error(`[build:desktop] expected service binary not found: ${serviceExePath}`)
+    process.exit(1)
+  }
+  runCommand('icacls', [serviceExePath, '/setintegritylevel', 'medium'])
   console.log(`[build:desktop] Verified Medium Mandatory Level on ${exePath}:`)
   runCommand('icacls', [exePath])
   syncDesktopReleaseAndShortcut()

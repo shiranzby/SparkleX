@@ -1885,6 +1885,36 @@ pub fn show_main_window_cmd(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
+pub async fn get_service_status_cmd() -> crate::service_client::ServiceStatusSnapshot {
+    let base = app_data_dir();
+    crate::service_client::get_service_status(&base).await
+}
+
+#[tauri::command]
+pub async fn install_sparklex_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
+    let base = app_data_dir();
+    let base_for_op = base.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::service_client::install_or_uninstall_service_if_live_app_dir(&base_for_op, true)
+    })
+    .await
+    .map_err(|e| format!("服务安装任务异常: {}", e))??;
+    Ok(crate::service_client::get_service_status(&base).await)
+}
+
+#[tauri::command]
+pub async fn uninstall_sparklex_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
+    let base = app_data_dir();
+    let base_for_op = base.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::service_client::install_or_uninstall_service_if_live_app_dir(&base_for_op, false)
+    })
+    .await
+    .map_err(|e| format!("服务卸载任务异常: {}", e))??;
+    Ok(crate::service_client::get_service_status(&base).await)
+}
+
+#[tauri::command]
 pub fn get_font_inventory_cmd() -> FontInventory {
     let base = app_data_dir();
     let _ = ensure_dirs(&base);

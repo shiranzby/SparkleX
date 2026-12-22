@@ -1,9 +1,15 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 10:10:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.4.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R66–R68（v0.4.0）Win32 全局快捷键 + 悬浮流量状态窗双审通过并推送，继续推进 Wave 7（R69+）` ｜ 基线：`162 Rust 单测 + 6 隔离集成 + 71 Vitest + 380 CDP`
+> 最后更新：`2026-12-22 10:35:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.5.1`） ｜ 自主级别：`L3` ｜ 当前阶段：`R69–R75（v0.5.1）WinDivert 占位收敛 + sparklex-service Named Pipe 服务双审通过，继续推进 Wave 8（R76+）` ｜ 基线：`166 Rust 单测 + 7 隔离集成 + 72 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R68）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R75）
+
+- **第 69–75 轮（已通过 · P1 · `v0.5.1` · 双审 `7A #3` / `7B #3` approve）：WinDivert 占位收敛 + 可选 Windows Named Pipe `sparklex-service` 安全架构与诊断 UI**
+  > 改动核心（R69 `16ecd27` / `v0.4.1`）：`models.rs`/`storage.rs`/`commands.rs`/`backup_webdav.rs` 自动将旧 `WinDivert` 迁移至诚实的 `RuleInject`；移除 `AppProxy.tsx`/`Settings.tsx`/`Layout.tsx` 中无效占位按钮与角标；`Toolbox.tsx` 卡片更名为「安全修复与引擎状态」；`windivert.rs`/`api.ts` 去除 CWD 相对驱动探测并收敛诚实状态文案
+  > 改动核心（R70–R75 `v0.5.1`）：新增零新依赖 `src-tauri/src/service_ipc.rs`、`src-tauri/src/bin/sparklex_service.rs` 与 `src-tauri/src/service_client.rs`（固定 `SHGetKnownFolderPath(FOLDERID_ProgramData)` → `%ProgramData%\SparkleXService` + `ADMIN_ONLY_SDDL` `O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`、Named Pipe 显式 SDDL `SCM_PIPE_SDDL`/`STANDALONE_PIPE_SDDL` + `max_instances(16+1)` + `reject_remote_clients(true)`、`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` + `GetNamedPipeServerProcessId` 发令牌前校验、`ERROR_PIPE_BUSY` 10×20ms 重试、预鉴权错误全部 `err_unauth` 不泄露 PID、全祖先链重解析点与 NTFS ADS 拦截、`create_new` 令牌与 `meta.len()<=256`、`FIREWALL_LOCK` 前置端口校验与失败回滚、`%SystemRoot%\System32\netsh.exe`、`\\?\` 剥离、直调 Win32 SCM API + `ShellExecuteExW` 等待退出码，零 PowerShell / `sc.exe`）；`scripts/build-desktop.mjs`/`sync-desktop-shortcut.mjs` 同步构建与部署 `sparklex-service.exe`（记录 `serviceSha256`）；`Settings.tsx` 新增「系统服务与特权诊断（可选）」卡片 + 确认弹窗（`--red-solid: #c20e4d` 白字 6.06:1 AA、`serviceBusyRef` 同步双击与切 Tab 保护、`serviceReqSeqRef` 竞态丢弃、未知态隐藏运行/IPC 胶囊）与 `Toolbox.tsx` 门控只读状态行
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`cargo test --lib` **166/166**、`isolated_full_integration -- --test-threads=1` **7/7**（含 `it_07` 错误 PID/未鉴权无 PID/恶意 exe/越界配置/端口 `80`/`65535`/畸形与超长帧/真实 `StartMihomo`+`StopMihomo`；重跑 `it_01` 3.49s 零宿主漂移）、`pnpm typecheck` 0 错、`pnpm test` **72/72**（含扩展 Round 52）、`pnpm build` 3.92s、`audit-layout-cdp.mjs` **380/380** 零问题零报错
+  > 独立双审：通过 — 首轮及二轮 7A 捕获 `LocalSystem` 与用户 `%LOCALAPPDATA%` LPE 边界、Pipe DACL/PID 校验、PowerShell `sc.exe` 注入、`OWNER_SECURITY_INFORMATION` 与预鉴权 PID 泄露，7B 捕获双击/切 Tab 竞态、`--red` 对比度及状态胶囊问题；全部清零后三轮 **`7A #3: approve`** 与 **`7B #3: approve`**（0 CRITICAL / 0 MAJOR）
 
 - **第 66–68 轮（已通过 · P1 · `v0.4.0` · 双审 `7A #2` / `7B #2` approve）：Win32 全局快捷键管理器 + 悬浮流量状态窗二级 WebviewWindow**
   > 改动核心（R66 `75cf56e`）：新增零新依赖 `src-tauri/src/hotkeys.rs`（`RegisterHotKey`/`UnregisterHotKey` + 专用消息循环线程、`reconcile_lock` + `stop_flag` 串行启停、`is_isolated_data_dir || !is_live_app_dir` 严格 NO-OP、`all_registered` 失败重试、拒 `Shift+字符` 与 `Ctrl+C/V/X/Z/A/S/W/Q`、`sparklex://tray-error` 可见报错）；`models.rs`/`backup_webdav.rs` 新增 `HotkeyConfig` 与 `floating_widget_*`（外部备份导入清热键并归一化/裁剪坐标）；`Settings.tsx` 新增 `e.code` 按键录制卡片（支持 `Ctrl+Shift+1`、切 Tab 取消录制、IME/repeat 守卫）；`api.ts` 镜像 `parseAndNormalizeHotkeyCombo` 1:1 校验

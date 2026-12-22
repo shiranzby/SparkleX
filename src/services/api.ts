@@ -40,6 +40,7 @@ import {
   type RepairSnapshotMeta,
   type RuleProviderView,
   type RunningProcessInfo,
+  type ServiceStatusSnapshot,
   type SixLayerAuditReport,
   type SystemConnectionsSnapshot,
   type TargetLatencyProbe,
@@ -1156,7 +1157,7 @@ export const api = {
       isAdmin: false,
       driverPresent: false,
       driverPath: null,
-      message: '未检测到 WinDivert64.sys，当前使用 Mihomo 原生规则置顶模式（零驱动冲突）',
+      message: '当前使用 Mihomo 原生规则置顶 / 按需 TUN 引擎（零驱动冲突）',
       activePlans: []
     }
   },
@@ -2160,6 +2161,45 @@ export const api = {
 
   async showMainWindow(): Promise<void> {
     if (isTauriEnv()) return tauriInvoke('show_main_window_cmd')
+  },
+
+  async getServiceStatus(): Promise<ServiceStatusSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('get_service_status_cmd')
+    return {
+      installed: false,
+      running: false,
+      pipeReachable: false,
+      protocolVersion: 1,
+      servicePid: null,
+      message: '尚未安装 SparkleXService（可选；默认零权限 RuleInject 无需服务）',
+      canManage: true
+    }
+  },
+
+  async installSparklexService(): Promise<ServiceStatusSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('install_sparklex_service_cmd')
+    return {
+      installed: true,
+      running: true,
+      pipeReachable: true,
+      protocolVersion: 1,
+      servicePid: 48210,
+      message: 'SparkleXService 运行中且 Named Pipe 鉴权连通（浏览器预览模拟）',
+      canManage: true
+    }
+  },
+
+  async uninstallSparklexService(): Promise<ServiceStatusSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('uninstall_sparklex_service_cmd')
+    return {
+      installed: false,
+      running: false,
+      pipeReachable: false,
+      protocolVersion: 1,
+      servicePid: null,
+      message: '已卸载 SparkleXService（浏览器预览模拟）',
+      canManage: true
+    }
   }
 }
 

@@ -46,6 +46,7 @@ import {
   type HotkeyConfig,
   type NavPage,
   type PacScriptPreview,
+  type ServiceStatusSnapshot,
   type SystemProxyMode
 } from '../types/sparklex'
 
@@ -352,6 +353,15 @@ export function SettingsPage() {
   const [pacPreviewErr, setPacPreviewErr] = useState<string | null>(null)
   const [recordingHotkey, setRecordingHotkey] = useState<keyof HotkeyConfig | null>(null)
   const [hotkeyErr, setHotkeyErr] = useState<string | null>(null)
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatusSnapshot | null>(null)
+  const [serviceLoading, setServiceLoading] = useState(false)
+  const [serviceError, setServiceError] = useState<string | null>(null)
+  const [serviceBusy, setServiceBusy] = useState<'install' | 'uninstall' | null>(null)
+  const [serviceConfirmMode, setServiceConfirmMode] = useState<'install' | 'uninstall' | null>(null)
+  const serviceBusyRef = useRef(false)
+  const serviceReqSeqRef = useRef(0)
+  const activeTabRef = useRef<SettingsTab>(tab)
+  activeTabRef.current = tab
   const [customCssDraft, setCustomCssDraft] = useState(adv.customCss)
   const [accentHexDraft, setAccentHexDraft] = useState(adv.accentColor)
   const [showSecret, setShowSecret] = useState(false)
@@ -650,11 +660,81 @@ export function SettingsPage() {
   }
 
   useEffect(() => {
-    if (tab !== 'proxy_core' && recordingHotkey !== null) {
-      setRecordingHotkey(null)
-      setHotkeyErr(null)
+    if (tab !== 'proxy_core') {
+      if (recordingHotkey !== null) {
+        setRecordingHotkey(null)
+        setHotkeyErr(null)
+      }
+      if (serviceConfirmMode !== null) {
+        setServiceConfirmMode(null)
+      }
     }
-  }, [tab, recordingHotkey])
+  }, [tab, recordingHotkey, serviceConfirmMode])
+
+  const loadServiceStatus = useCallback(async () => {
+    if (serviceBusyRef.current) return
+    const reqId = ++serviceReqSeqRef.current
+    setServiceLoading(true)
+    setServiceError(null)
+    try {
+      const snap = await api.getServiceStatus()
+      if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
+      setServiceStatus(snap)
+      setServiceError(null)
+    } catch (e) {
+      if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
+      const msg = String(e)
+      setServiceError(msg)
+      if (activeTabRef.current === 'proxy_core') {
+        notify('err', `读取系统服务状态失败：${msg}`)
+      }
+    } finally {
+      if (mountedRef.current && reqId === serviceReqSeqRef.current) {
+        setServiceLoading(false)
+      }
+    }
+  }, [notify])
+
+  useEffect(() => {
+    if (tab !== 'proxy_core' || serviceBusyRef.current) return
+    void loadServiceStatus()
+  }, [tab, loadServiceStatus])
+
+  const handleConfirmServiceAction = async () => {
+    if (serviceBusyRef.current) return
+    const mode = serviceConfirmMode
+    if (!mode) return
+    serviceBusyRef.current = true
+    const reqId = ++serviceReqSeqRef.current
+    setServiceConfirmMode(null)
+    setServiceBusy(mode)
+    setServiceLoading(false)
+    setServiceError(null)
+    try {
+      const snap =
+        mode === 'install'
+          ? await api.installSparklexService()
+          : await api.uninstallSparklexService()
+      if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
+      setServiceStatus(snap)
+      notify(
+        'ok',
+        mode === 'install'
+          ? '已发起 SparkleXService 安装请求（请在 UAC 窗口确认）'
+          : '已发起 SparkleXService 卸载请求（请在 UAC 窗口确认）'
+      )
+    } catch (e) {
+      if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
+      const msg = String(e)
+      setServiceError(msg)
+      if (activeTabRef.current === 'proxy_core') {
+        notify('err', msg)
+      }
+    } finally {
+      serviceBusyRef.current = false
+      if (mountedRef.current) setServiceBusy(null)
+    }
+  }
 
   useEffect(() => {
     if (!recordingHotkey) return
@@ -3212,6 +3292,116 @@ export function SettingsPage() {
 
             </div>
 
+            <div className="sx-card p-5 space-y-3" data-testid="settings-service-card">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-[var(--brand)]" />
+                  <span>系统服务与特权诊断（可选）</span>
+                </h2>
+                <button
+                  type="button"
+                  data-testid="settings-service-refresh"
+                  disabled={serviceLoading || serviceBusy !== null}
+                  onClick={() => void loadServiceStatus()}
+                  className="sx-btn text-xs min-h-[28px] px-2.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${serviceLoading ? 'animate-spin' : ''}`} />
+                  <span>刷新状态</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span
+                  data-testid="settings-service-installed-pill"
+                  className={`px-2 py-0.5 rounded-full font-medium ${
+                    serviceStatus?.installed
+                      ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                      : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
+                  }`}
+                >
+                  {serviceStatus === null
+                    ? serviceLoading
+                      ? '读取中...'
+                      : '状态未知'
+                    : serviceStatus.installed
+                      ? '已安装'
+                      : '未安装'}
+                </span>
+                {serviceStatus && (
+                  <>
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-medium ${
+                        serviceStatus.running
+                          ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                          : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
+                      }`}
+                    >
+                      {serviceStatus.running ? '运行中' : '未运行'}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-medium ${
+                        serviceStatus.pipeReachable
+                          ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                          : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
+                      }`}
+                    >
+                      {serviceStatus.pipeReachable ? 'IPC 已连通' : 'IPC 未连通'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-[var(--surface-2)] text-[var(--ink-2)] font-mono num">
+                      v{serviceStatus.protocolVersion}
+                      {serviceStatus.servicePid ? ` · PID ${serviceStatus.servicePid}` : ''}
+                    </span>
+                  </>
+                )}
+              </div>
+              {serviceError && (
+                <p
+                  role="alert"
+                  data-testid="settings-service-error"
+                  className="text-[11px] text-[var(--red-ink)] leading-relaxed"
+                >
+                  无法读取或变更系统服务：{serviceError}
+                </p>
+              )}
+              <p className="text-[11px] text-[var(--muted)] leading-relaxed">
+                {serviceStatus?.message ?? '默认零权限 RuleInject 无需安装系统服务；按需安装后仅在点击按钮时触发标准 UAC 授权。'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {!serviceStatus?.installed ? (
+                  <button
+                    type="button"
+                    data-testid="settings-service-install-btn"
+                    disabled={
+                      serviceBusy !== null ||
+                      serviceLoading ||
+                      serviceStatus === null ||
+                      !serviceStatus.canManage
+                    }
+                    onClick={() => setServiceConfirmMode('install')}
+                    className="sx-btn sx-btn-primary text-xs disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    {serviceBusy === 'install' ? '安装中...' : '安装系统服务 (需 UAC)'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="settings-service-uninstall-btn"
+                    disabled={
+                      serviceBusy !== null ||
+                      serviceLoading ||
+                      !serviceStatus.canManage
+                    }
+                    onClick={() => setServiceConfirmMode('uninstall')}
+                    className="sx-btn text-xs text-[var(--red-ink)] disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    {serviceBusy === 'uninstall' ? '卸载中...' : '卸载系统服务 (需 UAC)'}
+                  </button>
+                )}
+                {serviceStatus?.canManage === false && (
+                  <span className="text-[11px] text-[var(--amber-ink)]">隔离数据目录已禁用服务变更</span>
+                )}
+              </div>
+            </div>
+
             <div className="sx-card p-5 space-y-3" data-testid="settings-backup-webdav-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink)]">本地备份与 WebDAV 云同步</h2>
@@ -3630,7 +3820,7 @@ export function SettingsPage() {
             <button
               type="button"
               disabled={backupBusy !== null}
-              className="sx-btn bg-[var(--red)] text-white border-transparent hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
+              className="sx-btn bg-[var(--red-solid)] text-white border-transparent hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
               onClick={() => {
                 setResetConfirmOpen(false)
                 if (uiScaleTimerRef.current) {
@@ -3694,7 +3884,7 @@ export function SettingsPage() {
             <button
               type="button"
               disabled={backupBusy !== null}
-              className="sx-btn bg-[var(--red)] text-white border-transparent hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
+              className="sx-btn bg-[var(--red-solid)] text-white border-transparent hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed"
               onClick={() => {
                 if (!webdavRestoreTarget) return
                 const file = webdavRestoreTarget
@@ -3710,6 +3900,45 @@ export function SettingsPage() {
         <p className="text-xs text-[var(--ink-2)] leading-relaxed">
           恢复云端备份将覆盖当前的设置、订阅列表、应用分流规则与链式配置，并在应用失败时自动回滚。确认继续吗？
         </p>
+      </Modal>
+      <Modal
+        open={serviceConfirmMode !== null}
+        title={serviceConfirmMode === 'uninstall' ? '确认卸载 SparkleXService' : '确认安装 SparkleXService'}
+        subtitle="该操作需要 Windows 管理员 UAC 授权"
+        onClose={() => setServiceConfirmMode(null)}
+        widthClass="max-w-md"
+        footer={
+          <>
+            <button type="button" className="sx-btn" onClick={() => setServiceConfirmMode(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              data-testid="settings-service-confirm-submit"
+              disabled={serviceBusy !== null}
+              className={`sx-btn disabled:opacity-45 disabled:cursor-not-allowed ${
+                serviceConfirmMode === 'uninstall'
+                  ? 'bg-[var(--red-solid)] text-white border-transparent hover:opacity-90'
+                  : 'sx-btn-primary'
+              }`}
+              onClick={() => void handleConfirmServiceAction()}
+            >
+              {serviceConfirmMode === 'uninstall' ? '确认卸载' : '确认安装'}
+            </button>
+          </>
+        }
+      >
+        <div data-testid="settings-service-confirm-modal" className="text-xs text-[var(--ink-2)] leading-relaxed space-y-2">
+          {serviceConfirmMode === 'uninstall' ? (
+            <p>
+              卸载将停止并移除可选的 <code className="font-mono">SparkleXService</code> 系统服务，不会影响默认零权限 RuleInject 模式、订阅或分流规则。
+            </p>
+          ) : (
+            <p>
+              安装将注册 <code className="font-mono">SparkleXService</code>（Named Pipe + 64 位随机令牌鉴权，仅允许启动受管目录内的 <code className="font-mono">mihomo.exe</code> 与固定防火墙规则）。默认零权限模式无需安装。
+            </p>
+          )}
+        </div>
       </Modal>
       <OnboardingModal
         open={onboardingOpen}

@@ -1558,3 +1558,13 @@ export interface OverlayMeshSnapshot {
   injectedRulesPreview: string[]
   lastError: string | null
 }
+
+export interface ServiceStatusSnapshot {
+  installed: boolean
+  running: boolean
+  pipeReachable: boolean
+  protocolVersion: number
+  servicePid: number | null
+  message: string
+  canManage: boolean
+}

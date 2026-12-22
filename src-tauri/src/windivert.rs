@@ -22,7 +22,6 @@ impl WinDivertEngine {
         let candidates = [
             base.join("bin").join("WinDivert64.sys"),
             base.join("bin").join("WinDivert.dll"),
-            PathBuf::from("WinDivert64.sys"),
         ];
         candidates.into_iter().find(|p| p.is_file())
     }
@@ -43,7 +42,7 @@ impl WinDivertEngine {
 
         // Driver-level packet forwarding loop is not yet implemented; keep status strictly honest.
         let message = if !driver_present {
-            "当前版本使用 Mihomo 原生规则置顶 / 按需 TUN 引擎（WinDivert 驱动层包转发尚未启用，零驱动冲突）".to_string()
+            "当前使用 Mihomo 原生规则置顶 / 按需 TUN 引擎（零驱动冲突）".to_string()
         } else {
             "检测到 WinDivert 驱动文件，但当前构建尚未启用驱动级包转发，实际仍由规则置顶 / 按需 TUN 生效".to_string()
         };

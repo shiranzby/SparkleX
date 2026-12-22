@@ -1,6 +1,6 @@
 [package]
 name = "sparklex"
-version = "0.4.1"
+version = "0.5.1"
 description = "SparkleX - Windows Per-App & Chained Mihomo Proxy Manager"
 authors = ["shiranzby"]
 license = "GPL-3.0-or-later"
@@ -10,6 +10,10 @@ edition = "2021"
 [lib]
 name = "sparklex_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "sparklex-service"
+path = "src/bin/sparklex_service.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -45,8 +49,12 @@ windows = { version = "0.62.2", features = [
   "Win32_Networking_WinInet",
   "Win32_Networking_WinSock",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_Memory",
+  "Win32_System_Pipes",
+  "Win32_System_Services",
   "Win32_System_Threading",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",

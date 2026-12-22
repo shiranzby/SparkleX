@@ -6241,4 +6241,268 @@ describe('SparkleX core UI & interactions', () => {
       useAppStore.setState({ settings: prevSettings, toast: prevToast })
     }
   })
+
+  it('Round 52: WinDivert UI converged and Settings service diagnostics card + Toolbox read-only status line handle races, errors, and gating', async () => {
+    const prevSettings = useAppStore.getState().settings
+    const prevToast = useAppStore.getState().toast
+    try {
+      await useAppStore.getState().bootstrap()
+      const { SettingsPage } = await import('../pages/Settings')
+      const { ToolboxPage } = await import('../pages/Toolbox')
+      const { AppProxyPage } = await import('../pages/AppProxy')
+      const { Layout } = await import('../components/Layout')
+
+      // 1. Legacy engineMode: 'winDivert' must NOT show WinDivert badge in Layout
+      useAppStore.setState({
+        settings: { ...useAppStore.getState().settings!, engineMode: 'winDivert' }
+      })
+      const lay = render(
+        <Layout>
+          <div>child</div>
+        </Layout>
+      )
+      expect(lay.queryByText(/WinDivert/i)).not.toBeInTheDocument()
+      lay.unmount()
+
+      // 2. Settings service error state keeps install disabled
+      const errSpy = vi.spyOn(api, 'getServiceStatus').mockRejectedValueOnce(new Error('IPC down'))
+      const svErr = render(<SettingsPage />)
+      fireEvent.click(svErr.getByRole('tab', { name: '代理与内核' }))
+      expect(await svErr.findByTestId('settings-service-error')).toHaveTextContent('IPC down')
+      expect(svErr.getByTestId('settings-service-install-btn')).toBeDisabled()
+      svErr.unmount()
+      errSpy.mockRestore()
+
+      // 3. canManage: false disables button & renders amber hint
+      const isoSpy = vi.spyOn(api, 'getServiceStatus').mockResolvedValueOnce({
+        installed: false,
+        running: false,
+        pipeReachable: false,
+        protocolVersion: 1,
+        servicePid: null,
+        message: '隔离模式',
+        canManage: false
+      })
+      const svIso = render(<SettingsPage />)
+      fireEvent.click(svIso.getByRole('tab', { name: '代理与内核' }))
+      await waitFor(() => {
+        expect(svIso.getByTestId('settings-service-installed-pill')).toHaveTextContent('未安装')
+      })
+      expect(svIso.getByTestId('settings-service-install-btn')).toBeDisabled()
+      expect(svIso.getByText('隔离数据目录已禁用服务变更')).toBeInTheDocument()
+      svIso.unmount()
+      isoSpy.mockRestore()
+
+      // 4. Stale refresh race + loading disable + double-click lock + install -> uninstall flip
+      let resolveStale!: (v: import('../types/sparklex').ServiceStatusSnapshot) => void
+      const getSvcSpy = vi
+        .spyOn(api, 'getServiceStatus')
+        .mockImplementationOnce(
+          () =>
+            new Promise((res) => {
+              resolveStale = res
+            })
+        )
+        .mockResolvedValue({
+          installed: false,
+          running: false,
+          pipeReachable: false,
+          protocolVersion: 1,
+          servicePid: null,
+          message: '尚未安装 SparkleXService（可选）',
+          canManage: true
+        })
+      const installSpy = vi.spyOn(api, 'installSparklexService').mockResolvedValue({
+        installed: true,
+        running: true,
+        pipeReachable: true,
+        protocolVersion: 1,
+        servicePid: 99123,
+        message: 'SparkleXService 运行中且 Named Pipe 鉴权连通',
+        canManage: true
+      })
+      const uninstallSpy = vi.spyOn(api, 'uninstallSparklexService').mockResolvedValue({
+        installed: false,
+        running: false,
+        pipeReachable: false,
+        protocolVersion: 1,
+        servicePid: null,
+        message: '尚未安装 SparkleXService（可选）',
+        canManage: true
+      })
+      try {
+        const sv = render(<SettingsPage />)
+        fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+        expect(sv.queryByText(/WinDivert/i)).not.toBeInTheDocument()
+        expect(await sv.findByTestId('settings-service-card')).toBeInTheDocument()
+        // While initial request is pending, install button MUST stay disabled
+        expect(sv.getByTestId('settings-service-install-btn')).toBeDisabled()
+
+        // Switch away and back (triggers call #2 which resolves immediately, superseding stale call #1)
+        fireEvent.click(sv.getByRole('tab', { name: '外观与字体' }))
+        fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+        await waitFor(() => {
+          expect(sv.getByTestId('settings-service-install-btn')).not.toBeDisabled()
+        })
+
+        // Cancel modal must not install
+        fireEvent.click(sv.getByTestId('settings-service-install-btn'))
+        expect(await screen.findByTestId('settings-service-confirm-modal')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: '取消' }))
+        expect(installSpy).not.toHaveBeenCalled()
+
+        // Switching tab closes service confirm modal cleanly
+        fireEvent.click(sv.getByTestId('settings-service-install-btn'))
+        expect(await screen.findByTestId('settings-service-confirm-modal')).toBeInTheDocument()
+        fireEvent.click(sv.getByRole('tab', { name: '外观与字体' }))
+        expect(screen.queryByTestId('settings-service-confirm-modal')).not.toBeInTheDocument()
+        fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+
+        await waitFor(() => {
+          expect(sv.getByTestId('settings-service-install-btn')).not.toBeDisabled()
+        })
+        fireEvent.click(sv.getByTestId('settings-service-install-btn'))
+        const submitBtn = await screen.findByTestId('settings-service-confirm-submit')
+        fireEvent.click(submitBtn)
+        fireEvent.click(submitBtn)
+        await waitFor(() => expect(installSpy).toHaveBeenCalledTimes(1))
+        await waitFor(() => {
+          expect(sv.getByTestId('settings-service-installed-pill')).toHaveTextContent('已安装')
+        })
+        // Resolve older stale response — must NOT flip back to 未安装
+        resolveStale?.({
+          installed: false,
+          running: false,
+          pipeReachable: false,
+          protocolVersion: 1,
+          servicePid: null,
+          message: 'stale',
+          canManage: true
+        })
+        await Promise.resolve()
+        expect(sv.getByTestId('settings-service-installed-pill')).toHaveTextContent('已安装')
+
+        // Uninstall flow
+        fireEvent.click(sv.getByTestId('settings-service-uninstall-btn'))
+        expect(await screen.findByTestId('settings-service-confirm-modal')).toHaveTextContent('停止并移除')
+        fireEvent.click(await screen.findByTestId('settings-service-confirm-submit'))
+        await waitFor(() => expect(uninstallSpy).toHaveBeenCalledTimes(1))
+        await waitFor(() => {
+          expect(sv.getByTestId('settings-service-installed-pill')).toHaveTextContent('未安装')
+        })
+        sv.unmount()
+
+        // 5. Toolbox read-only status line (connected + error fallback)
+        const tbSvcSpy = vi
+          .spyOn(api, 'getServiceStatus')
+          .mockResolvedValueOnce({
+            installed: true,
+            running: true,
+            pipeReachable: false,
+            protocolVersion: 1,
+            servicePid: 42,
+            message: 'running',
+            canManage: true
+          })
+          .mockRejectedValueOnce(new Error('offline'))
+        const tb = render(<ToolboxPage />)
+        expect(await tb.findByTestId('toolbox-service-status-line')).toHaveTextContent('已安装 · 运行中 · IPC 未连通')
+        expect(tb.getByText('安全修复与引擎状态')).toBeInTheDocument()
+        tb.unmount()
+
+        const tbErr = render(<ToolboxPage />)
+        expect(await tbErr.findByTestId('toolbox-service-status-line')).toHaveTextContent('状态暂不可用')
+        tbErr.unmount()
+
+        // Toolbox skips getServiceStatus when env_audit widget is hidden
+        tbSvcSpy.mockClear()
+        const curSet = useAppStore.getState().settings!
+        useAppStore.setState({
+          settings: {
+            ...curSet,
+            advanced: {
+              ...normalizeAdvancedCustomization(curSet.advanced),
+              toolboxWidgets: ['exit_matrix']
+            }
+          }
+        })
+        const tbHidden = render(<ToolboxPage />)
+        await Promise.resolve()
+        expect(tbSvcSpy).not.toHaveBeenCalled()
+        tbHidden.unmount()
+        useAppStore.setState({ settings: curSet })
+        tbSvcSpy.mockRestore()
+
+        // 5b. Settings uninstall button disabled when canManage is false & tab-switch during in-flight install preserves result
+        const busySvcSpy = vi.spyOn(api, 'getServiceStatus').mockResolvedValue({
+          installed: true,
+          running: true,
+          pipeReachable: true,
+          protocolVersion: 1,
+          servicePid: 77,
+          message: 'isolated',
+          canManage: false
+        })
+        const svUnIso = render(<SettingsPage />)
+        fireEvent.click(svUnIso.getByRole('tab', { name: '代理与内核' }))
+        expect(await svUnIso.findByTestId('settings-service-uninstall-btn')).toBeDisabled()
+        svUnIso.unmount()
+        busySvcSpy.mockRestore()
+
+        let resolveInstall!: (v: import('../types/sparklex').ServiceStatusSnapshot) => void
+        const getSvcInFlightSpy = vi.spyOn(api, 'getServiceStatus').mockResolvedValue({
+          installed: false,
+          running: false,
+          pipeReachable: false,
+          protocolVersion: 1,
+          servicePid: null,
+          message: 'off',
+          canManage: true
+        })
+        const slowInstallSpy = vi.spyOn(api, 'installSparklexService').mockImplementationOnce(
+          () =>
+            new Promise((res) => {
+              resolveInstall = res
+            })
+        )
+        const svSlow = render(<SettingsPage />)
+        fireEvent.click(svSlow.getByRole('tab', { name: '代理与内核' }))
+        await waitFor(() => expect(svSlow.getByTestId('settings-service-install-btn')).not.toBeDisabled())
+        fireEvent.click(svSlow.getByTestId('settings-service-install-btn'))
+        fireEvent.click(await screen.findByTestId('settings-service-confirm-submit'))
+        // Switch away and back while install is in-flight — must NOT overwrite with getServiceStatus
+        getSvcInFlightSpy.mockClear()
+        fireEvent.click(svSlow.getByRole('tab', { name: '外观与字体' }))
+        fireEvent.click(svSlow.getByRole('tab', { name: '代理与内核' }))
+        expect(getSvcInFlightSpy).not.toHaveBeenCalled()
+        resolveInstall({
+          installed: true,
+          running: true,
+          pipeReachable: true,
+          protocolVersion: 1,
+          servicePid: 88,
+          message: 'ok',
+          canManage: true
+        })
+        await waitFor(() => {
+          expect(svSlow.getByTestId('settings-service-installed-pill')).toHaveTextContent('已安装')
+        })
+        svSlow.unmount()
+        getSvcInFlightSpy.mockRestore()
+        slowInstallSpy.mockRestore()
+
+        // 6. AppProxy no longer offers WinDivert placeholder button
+        const ap = render(<AppProxyPage />)
+        expect(ap.queryByRole('button', { name: /WinDivert/i })).not.toBeInTheDocument()
+        ap.unmount()
+      } finally {
+        getSvcSpy.mockRestore()
+        installSpy.mockRestore()
+        uninstallSpy.mockRestore()
+      }
+    } finally {
+      if (prevSettings) await api.saveSettings(prevSettings)
+      useAppStore.setState({ settings: prevSettings, toast: prevToast })
+    }
+  })
 })

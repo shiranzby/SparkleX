@@ -82,6 +82,7 @@ html[data-theme="light"] {
   --amber-bg: rgba(245, 165, 36, 0.14);
   --amber-ink: #b45309;
   --red: #f31260;
+  --red-solid: #c20e4d;
   --red-bg: rgba(243, 18, 96, 0.12);
   --red-ink: #c20e4d;
   --input-bg: #f4f4f5;
@@ -148,6 +149,7 @@ html.dark {
   --amber-bg: rgba(245, 165, 36, 0.16);
   --amber-ink: #f7b750;
   --red: #f31260;
+  --red-solid: #c20e4d;
   --red-bg: rgba(243, 18, 96, 0.16);
   --red-ink: #ff6b9d;
   --input-bg: #27272a;

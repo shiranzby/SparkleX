@@ -1271,3 +1271,236 @@ rules:
     assert!(!state.pac_server.is_running());
     // IsolatedHostGuard::drop asserts zero drift on Internet Settings (incl. AutoConfigURL), Run key, :7890, and live dir.
 }
+
+struct ChildKillGuard(std::process::Child);
+
+impl Drop for ChildKillGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn it_07_service_ipc_standalone_pipe_roundtrip() {
+    let guard = IsolatedHostGuard::new("it07");
+    let base = guard.base();
+    let pipe_name = format!(r"\\.\pipe\sparklex-it-{}", Uuid::new_v4().simple());
+    let token_path = base.join("service-token.key");
+    let svc_bin = env!("CARGO_BIN_EXE_sparklex-service");
+
+    let child = Command::new(svc_bin)
+        .args([
+            "--standalone-pipe",
+            &pipe_name,
+            "--token-file",
+            &token_path.to_string_lossy(),
+            "--data-dir",
+            &base.to_string_lossy(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn standalone sparklex-service");
+    let expected_pid = child.id();
+    let _child_guard = ChildKillGuard(child);
+
+    // Wait until standalone service creates token file and starts listening on the pipe (up to 5s)
+    let mut token = String::new();
+    for _ in 0..100 {
+        if let Ok(t) = sparklex_lib::service_ipc::load_token_file(&token_path) {
+            if sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+                &pipe_name,
+                &t,
+                sparklex_lib::service_ipc::ServiceRequest::Ping,
+                Some(expected_pid),
+            )
+            .await
+            .is_ok()
+            {
+                token = t;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!token.is_empty(), "standalone sparklex-service pipe did not become ready");
+
+    // 1. Mismatched expected PID must fail closed BEFORE sending token
+    let wrong_pid_err = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+        &pipe_name,
+        &token,
+        sparklex_lib::service_ipc::ServiceRequest::Ping,
+        Some(expected_pid.wrapping_add(1)),
+    )
+    .await
+    .expect_err("wrong expected PID must abort before sending token");
+    assert!(wrong_pid_err.contains("不匹配"));
+
+    // 2. Wrong token must be rejected as unauthorized AND omit service PID
+    let wrong_tok = "0".repeat(64);
+    let unauth = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+        &pipe_name,
+        &wrong_tok,
+        sparklex_lib::service_ipc::ServiceRequest::Ping,
+        Some(expected_pid),
+    )
+    .await
+    .unwrap();
+    assert!(!unauth.ok);
+    assert_eq!(unauth.error.as_deref(), Some("unauthorized"));
+    assert_eq!(unauth.pid, None, "unauthorized response must not disclose service PID");
+
+    // 3. Valid Ping & GetStatus return ok with matching service PID
+    let ping = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+        &pipe_name,
+        &token,
+        sparklex_lib::service_ipc::ServiceRequest::Ping,
+        Some(expected_pid),
+    )
+    .await
+    .unwrap();
+    assert!(ping.ok);
+    assert_eq!(ping.pid, Some(expected_pid));
+
+    let status = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+        &pipe_name,
+        &token,
+        sparklex_lib::service_ipc::ServiceRequest::GetStatus,
+        Some(expected_pid),
+    )
+    .await
+    .unwrap();
+    assert!(status.ok);
+    assert_eq!(status.pid, Some(expected_pid));
+    assert_eq!(status.mihomo_running, Some(false));
+
+    // 4. Arbitrary executable & outside-work config must be blocked by allowlist
+    let dummy_cfg = base.join("work").join("runtime-config.yaml");
+    atomic_write_str(&dummy_cfg, "mixed-port: 29999\n").unwrap();
+    let blocked = sparklex_lib::service_ipc::send_pipe_request(
+        &pipe_name,
+        &token,
+        sparklex_lib::service_ipc::ServiceRequest::StartMihomo {
+            bin_path: r"C:\Windows\System32\cmd.exe".to_string(),
+            config_path: dummy_cfg.to_string_lossy().to_string(),
+            work_dir: base.join("work").to_string_lossy().to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!blocked.ok, "arbitrary binary launch must be rejected");
+    assert!(
+        blocked.error.as_deref().unwrap_or("").contains("白名单"),
+        "unexpected error: {:?}",
+        blocked.error
+    );
+
+    let outside_cfg = base.join("outside.yaml");
+    atomic_write_str(&outside_cfg, "mixed-port: 29998\n").unwrap();
+    let mihomo_bin = base.join("bin").join("mihomo.exe");
+    atomic_write_str(&mihomo_bin, "stub").unwrap();
+    let outside_res = sparklex_lib::service_ipc::send_pipe_request(
+        &pipe_name,
+        &token,
+        sparklex_lib::service_ipc::ServiceRequest::StartMihomo {
+            bin_path: mihomo_bin.to_string_lossy().to_string(),
+            config_path: outside_cfg.to_string_lossy().to_string(),
+            work_dir: base.join("work").to_string_lossy().to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!outside_res.ok, "config outside work_dir must be rejected");
+
+    // 5. Invalid firewall ports (low and 65535) must be rejected without touching host firewall
+    for bad_port in [80u16, 65535u16] {
+        let bad_fw = sparklex_lib::service_ipc::send_pipe_request(
+            &pipe_name,
+            &token,
+            sparklex_lib::service_ipc::ServiceRequest::ApplyFirewallRule { port: bad_port },
+        )
+        .await
+        .unwrap();
+        assert!(!bad_fw.ok, "bad firewall port {} must be rejected", bad_port);
+    }
+
+    // 6. Oversized raw frame & malformed JSON must NOT leak service PID and must NOT crash service
+    {
+        use tokio::net::windows::named_pipe::ClientOptions;
+        let mut raw_client = ClientOptions::new().open(&pipe_name).unwrap();
+        let bad_len = ((sparklex_lib::service_ipc::MAX_IPC_FRAME_BYTES as u32) + 1).to_be_bytes();
+        let _ = raw_client.write_all(&bad_len).await;
+        let _ = raw_client.flush().await;
+        if let Ok(resp_raw) = sparklex_lib::service_ipc::read_frame(&mut raw_client).await {
+            let parsed: sparklex_lib::service_ipc::ServiceResponse =
+                serde_json::from_slice(&resp_raw).unwrap();
+            assert!(!parsed.ok);
+            assert_eq!(parsed.pid, None, "oversized frame error must not leak PID");
+        }
+    }
+    {
+        use tokio::net::windows::named_pipe::ClientOptions;
+        let mut raw_client = ClientOptions::new().open(&pipe_name).unwrap();
+        let garbage = b"{not-json";
+        sparklex_lib::service_ipc::write_frame(&mut raw_client, garbage)
+            .await
+            .unwrap();
+        let resp_raw = sparklex_lib::service_ipc::read_frame(&mut raw_client)
+            .await
+            .unwrap();
+        let parsed: sparklex_lib::service_ipc::ServiceResponse =
+            serde_json::from_slice(&resp_raw).unwrap();
+        assert!(!parsed.ok);
+        assert_eq!(parsed.pid, None, "malformed JSON error must not leak PID");
+    }
+    let still_alive = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+        &pipe_name,
+        &token,
+        sparklex_lib::service_ipc::ServiceRequest::Ping,
+        Some(expected_pid),
+    )
+    .await
+    .unwrap();
+    assert!(still_alive.ok, "service must remain alive after bad frames");
+
+    // 7. Valid StartMihomo / StopMihomo roundtrip using real mihomo copied into isolated bin dir
+    let mut used = HashSet::new();
+    let svc_mixed = alloc_high_port(&used);
+    used.insert(svc_mixed);
+    let svc_ctrl = alloc_high_port(&used);
+    fs::copy(real_mihomo_bin(), &mihomo_bin).unwrap();
+    atomic_write_str(
+        &dummy_cfg,
+        &format!(
+            "mixed-port: {}\nexternal-controller: 127.0.0.1:{}\nsecret: it07\nmode: direct\n",
+            svc_mixed, svc_ctrl
+        ),
+    )
+    .unwrap();
+    let started = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+        &pipe_name,
+        &token,
+        sparklex_lib::service_ipc::ServiceRequest::StartMihomo {
+            bin_path: mihomo_bin.to_string_lossy().to_string(),
+            config_path: dummy_cfg.to_string_lossy().to_string(),
+            work_dir: base.join("work").to_string_lossy().to_string(),
+        },
+        Some(expected_pid),
+    )
+    .await
+    .unwrap();
+    assert!(started.ok, "StartMihomo failed: {:?}", started.error);
+    assert_eq!(started.mihomo_running, Some(true));
+    let stopped = sparklex_lib::service_ipc::send_pipe_request_with_expected_pid(
+        &pipe_name,
+        &token,
+        sparklex_lib::service_ipc::ServiceRequest::StopMihomo,
+        Some(expected_pid),
+    )
+    .await
+    .unwrap();
+    assert!(stopped.ok);
+    assert_eq!(stopped.mihomo_running, Some(false));
+}

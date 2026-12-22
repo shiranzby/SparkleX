@@ -51,6 +51,7 @@ import {
   normalizeAdvancedCustomization,
   type DeepNetProbesReport,
   type DnsHijackReport,
+  type ServiceStatusSnapshot,
   type TargetLatencyProbe
 } from '../types/sparklex'
 
@@ -208,6 +209,31 @@ export function ToolboxPage() {
   const uwpApps = auditSnap.uwpApps
   const uwpLoaded = auditSnap.uwpLoaded
   const [dataDirPath, setDataDirPath] = useState<string | null>(null)
+  const [serviceStatus, setServiceStatus] = useState<ServiceStatusSnapshot | null>(null)
+  const [serviceStatusErr, setServiceStatusErr] = useState(false)
+  const hasEnvAuditWidget = widgetSet.has('env_audit')
+
+  useEffect(() => {
+    if (!hasEnvAuditWidget) return
+    let cancelled = false
+    void api
+      .getServiceStatus()
+      .then((snap) => {
+        if (!cancelled && mountedRef.current) {
+          setServiceStatus(snap)
+          setServiceStatusErr(false)
+        }
+      })
+      .catch(() => {
+        if (!cancelled && mountedRef.current) {
+          setServiceStatus(null)
+          setServiceStatusErr(true)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [hasEnvAuditWidget])
 
   useEffect(() => {
     const unsubAudit = subscribeBaselineAudit(setAuditSnap)
@@ -533,6 +559,25 @@ export function ToolboxPage() {
             <div className="sx-card-subtle p-3.5 space-y-2">
               <div className="text-xs font-semibold text-[var(--ink)]">安全修复与引擎状态</div>
               <div className="text-[11px] text-[var(--muted)]">{winDivert?.message}</div>
+              {(serviceStatus || serviceStatusErr) && (
+                <div
+                  data-testid="toolbox-service-status-line"
+                  className="text-[11px] text-[var(--ink-2)] rounded-md bg-[var(--surface)] border border-[var(--line)] px-2.5 py-1.5"
+                >
+                  系统服务（只读）：
+                  <span className="font-medium ml-1">
+                    {serviceStatusErr || !serviceStatus
+                      ? '状态暂不可用'
+                      : serviceStatus.installed
+                        ? serviceStatus.running
+                          ? serviceStatus.pipeReachable
+                            ? '已安装 · 运行中 · IPC 已连通'
+                            : '已安装 · 运行中 · IPC 未连通'
+                          : '已安装 · 未运行'
+                        : '未安装（可选）'}
+                  </span>
+                </div>
+              )}
               <button
                 type="button"
                 disabled={busy !== null}
