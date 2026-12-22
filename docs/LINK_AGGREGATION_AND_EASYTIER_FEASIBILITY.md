@@ -1,18 +1,18 @@
 # 多网卡链路聚合（HypoMux）与 EasyTier 集成可行性评估
 
-> 评估日期：`2026-12-20` ｜ 适用版本：`SparkleX`（`b9ec674` 基线）｜ 约束前提：不破坏现有 `:7890` 代理共存、保持 `Medium` 非提权主进程、优先复用现有 Mihomo 内核与单/零额外虚拟网卡架构。
+> 评估日期：`2026-12-20`（历史设计归档文档）｜ 适用基线：`SparkleX` Wave 4 架构评估 ｜ 约束前提：不破坏现有 `:7890` 代理共存、保持 `Medium` 非提权主进程、优先复用现有 Mihomo 内核与单/零额外虚拟网卡架构。
 
-## 1. 调研背景与本机实测拓扑
+## 1. 调研背景与典型网络拓扑
 
-通过 Win32 `GetIfTable2`、`netsh` 与本地目录只读探测，当前开发机的真实网络拓扑包含以下关键要素：
+通过 Win32 `GetIfTable2`、`netsh` 与本地目录只读探测，典型 Windows 多网卡开发环境的网络拓扑包含以下关键要素：
 
-- **双物理出口网卡**：`WLAN`（Wi-Fi）与 `以太网`（有线），均处于活动状态，具备天然的多路径分流验证条件。
-- **活跃虚拟网卡**：
-  - `et_mesh0`（EasyTier Wintun，`InterfaceIndex = 40`，`MTU = 1360`，`connected`）；
-  - `VMware Network Adapter VMnet1` / `VMnet8`（宿主机虚拟交换机）。
-- **本地安装组件**：`<EasyTier 安装目录>\` 内含 `easytier-gui.exe`、`wintun.dll`、`WinDivert64.sys` 与 `Packet.dll`（未单独放置命令行版 `easytier-core.exe`）。
-- **常驻代理环境**：外部 `Sparkle.exe` / `mihomo.exe` 监听 `127.0.0.1:7890` 并接管系统代理；SparkleX 运行在 `:17890` / `:17897` 隔离端口并严格使用 `asInvoker`（`Medium Mandatory Level`）。
-- **R27 观测底座已就绪**：`net_monitor.rs` 已通过 `should_include_nic_row` 过滤 9 块历史断开零流量网卡与 3 块零流量 `本地连接*` 伪适配器，并区分 `is_physical` 与虚拟网卡（如 `et_mesh0`），为后续链路监控与选路排错提供准确视角。
+- **双物理出口网卡**：`WLAN`（Wi-Fi）与 `以太网`（有线），处于活动状态时具备天然的多路径分流条件。
+- **活跃虚拟网卡（示例）**：
+  - `et_*`（EasyTier Wintun 虚拟网卡，常见 MTU 约 `1360`）；
+  - 虚拟交换机网卡（如 VMware / Hyper-V 虚拟适配器）。
+- **本地安装组件**：用户安装的 EasyTier 目录可能仅含 `easytier-gui.exe`、`wintun.dll` 等图形端组件，未必单独放置命令行版 `easytier-core.exe`。
+- **常驻代理环境**：外部代理客户端可能监听 `127.0.0.1:7890` 并接管系统代理；SparkleX 运行在 `:17890` / `:17897` 隔离端口并严格使用 `asInvoker`（`Medium Mandatory Level`）。
+- **R27 观测底座已就绪**：`net_monitor.rs` 已通过 `should_include_nic_row` 过滤历史断开零流量网卡与零流量 `本地连接*` 伪适配器，并区分 `is_physical` 与虚拟网卡（如 `et_*`），为后续链路监控与选路排错提供准确视角。
 
 ---
 
@@ -54,11 +54,11 @@
 
 ## 3. EasyTier 异地组网集成可行性与双模式架构
 
-结合本机已运行的 `easytier-gui`（`et_mesh0`，`MTU 1360`）与 `wintun.dll`/`WinDivert64.sys`，直接将 EasyTier 以默认 TUN 模式塞进 SparkleX 会引发与上述 Dual-TUN 相同的冲突（双 Wintun、P2P UDP 打洞流量被误送代理、虚拟网段路由环路）。为此建议设计 **双模式解耦架构**：
+结合典型已运行的 `easytier-gui`（`et_*` 虚拟网卡）环境，直接将 EasyTier 以默认 TUN 模式塞进 SparkleX 会引发与上述 Dual-TUN 相同的冲突（双 Wintun、P2P UDP 打洞流量被误送代理、虚拟网段路由环路）。为此建议设计 **双模式解耦架构**：
 
 ### 3.1 模式 A（推荐首选 · 免 TUN 用户态 SOCKS5 桥接）
 
-- **运行形态**：由用户或 SparkleX 托管无 TUN 参数的 `easytier-core --no-tun --socks5 <et_port>`（注意：EasyTier 的 `--socks5` 参数仅接受端口号而非 `ip:port`；且默认监听全接口且无鉴权，Phase 3 自动托管前必须配合防火墙限制或确认新版配置支持仅绑回环/鉴权。另注意当前本机仅检测到 `easytier-gui.exe`，若做自动托管需用户另行提供或打包 `easytier-core.exe`）。
+- **运行形态**：由用户或 SparkleX 托管无 TUN 参数的 `easytier-core --no-tun --socks5 <et_port>`（注意：EasyTier 的 `--socks5` 参数仅接受端口号而非 `ip:port`；且默认监听全接口且无鉴权，自动托管需配合防火墙限制或确认新版配置支持仅绑回环/鉴权，并需用户另行提供 `easytier-core.exe`）。
 - **配置编排（复用 `yaml_engine.rs`）**：
   - 自动在生成配置中注入 `EasyTier` SOCKS5 出站节点（`127.0.0.1:<et_port>`，强制绕过系统代理与循环路由）；
   - 当 SparkleX 开启单 Mihomo TUN 时，同样必须在规则顶部注入 `PROCESS-NAME,easytier-core.exe,DIRECT`（以及按需 `easytier-gui.exe`），防止 EasyTier 自身底层 P2P/中继 UDP/TCP 流量被误送代理形成隧道嵌套与打洞失败；
@@ -68,7 +68,7 @@
 
 ### 3.2 模式 B（外部 EasyTier Wintun 共存防环模式）
 
-- **适用场景**：用户已经独立运行 `easytier-gui.exe`（创建了 `et_*` Wintun 虚拟网卡，如本机 `et_mesh0`），需要同时开启 SparkleX 代理（含 TUN）。
+- **适用场景**：用户已经独立运行 `easytier-gui.exe`（创建了 `et_*` Wintun 虚拟网卡），需要同时开启 SparkleX 代理（含 TUN）。
 - **集成动作（改动极小、立刻有收益）**：
   - 在 `net_monitor.rs` 中识别 `alias_lower.starts_with("et_")` 且处于 `connected` 状态的虚拟网卡，读取其 IPv4/IPv6 子网前缀（若用户通过 `--dev-name` 自定义了网卡名，后续可按适配器描述或手动配置兜底）；
   - 当 SparkleX 开启 TUN 模式生成 YAML 时，自动把检测到的 `et_*` 网段加入 `tun.route-exclude-address`，同时在规则顶部注入 `DIRECT` 旁路（含 `PROCESS-NAME,easytier-gui.exe,DIRECT` 与 `PROCESS-NAME,easytier-core.exe,DIRECT` 防止打洞 UDP 与控制通道被代理劫持）；

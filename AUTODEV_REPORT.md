@@ -153,7 +153,7 @@
   > QA 验证：`cargo check --all-targets` 0 警告、`cargo test --lib` **115/115**（4.44s）；`pnpm typecheck` 0 错、`pnpm test` **52/52**（14.75s）、`pnpm build` 2.15s（主 chunk `628.86 kB`）
   > 独立审查：通过 — `[R42 7A: approve]` 与 `[R42 7B: approve]` 一致确认仅累加物理网卡不双计、计数器复位保护、`MinuteAccumulator` 安全、1024–1220px 无挤压溢出且零禁用原生控件
 
-> 更早轮次（R1–R41）已归档至 Git 提交历史与 [PROJECT_MEMORY.md](file:///F:/WorkSpace/Myproject/02-网络代理与运维/代理工具开发/SparkleX/PROJECT_MEMORY.md)。
+> 更早轮次（R1–R41）已归档至 Git 提交历史与 [PROJECT_MEMORY.md](PROJECT_MEMORY.md)。
 
 ## 2. 剩余储备待办（长期按需立项）
 

@@ -15,6 +15,6 @@ SparkleX integrates or bundles the following open-source components and assets:
    - Source: `https://github.com/MetaCubeX/mihomo`
    - Note: Distributed separately as an external core binary (`mihomo.exe`) managed by the user or fetched into `%LOCALAPPDATA%\SparkleX\bin\`.
 
-4. **WinDivert 2.2** (optional transparent driver mode)
+4. **WinDivert 2.2** (optional reference; **not bundled** — since R69, SparkleX defaults to permission-free `RuleInject` and optional `OnDemandTun`)
    - License: Dual-licensed LGPL-3.0 / GPL-2.0
    - Source: `https://github.com/basil00/Divert`

@@ -62,6 +62,7 @@
 - **原始仓库**：<https://github.com/shiranzby/SparkleX>
 - **使用 / Fork / 二次开发要求**：无论以源码还是二进制形式分发、修改或二次开发本项目，均须完整保留 [`LICENSE`](LICENSE) 与 [`NOTICE`](NOTICE) 文件、原作者署名（`shiranzby`）、原始仓库链接以及软件内「关于 SparkleX 与开源许可」界面署名。
 - 第三方组件与外部运行内核（如独立下载的 Mihomo `GPL-3.0-only`）归属见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- 变更日志、贡献指南与安全披露见 [`CHANGELOG.md`](CHANGELOG.md)、[`CONTRIBUTING.md`](CONTRIBUTING.md)、[`SECURITY.md`](SECURITY.md)。
 
 ## 开发、测试与构建
 
@@ -78,6 +79,7 @@ pnpm build
 cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 cargo test --manifest-path src-tauri/Cargo.toml --test real_core_smoke
+cargo test --manifest-path src-tauri/Cargo.toml --test isolated_full_integration -- --test-threads=1
 
 # 构建桌面端可执行文件（--no-bundle），并自动部署至 %LOCALAPPDATA%\Programs\SparkleX\ 且同步桌面快捷方式
 pnpm build:desktop

@@ -1,6 +1,6 @@
 # SparkleX Wave 4 竞品对标与架构审计报告
 
-> 更新时间：`2026-12-20` ｜ 适用分支：`master` ｜ Wave 4 状态：`R37–R51 全部已落地`
+> 更新时间：`2026-12-20` ｜ 适用分支：`main` ｜ Wave 4 状态：`R37–R51 全部已落地`
 
 本文档对 Windows 桌面代理、多网卡聚合与异地组网领域的 6 类代表性工具进行工程对标，记录 SparkleX Wave 4（R37–R51）已落地的全部能力与安全基线。
 
@@ -27,7 +27,7 @@
 ### SparkleX 双模共存实装（已落地 · R48–R49）
 - **模式 A（`single_tun_userspace` · 单 TUN 托管免网卡共存）**：
   - 由 SparkleX 在 Win32 `JobObject`（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）下托管 `easytier-core --no-tun --socks5 <port>`，不创建第二张 TUN 网卡。
-  - **参数与安全约束**（对齐 [LINK_AGGREGATION_AND_EASYTIER_FEASIBILITY.md](file:///F:/WorkSpace/Myproject/02-网络代理与运维/代理工具开发/SparkleX/docs/LINK_AGGREGATION_AND_EASYTIER_FEASIBILITY.md)）：EasyTier 的 `--socks5` 参数**仅接受端口号（不接受 `ip:port`）**且默认无鉴权监听所有接口 `0.0.0.0:<port>`；前端显式提示防火墙风险，后端强制校验字段/前导空白 `-`/控制字符，并在日志与命令预览中将 `--network-secret` 脱敏为 `***`。
+  - **参数与安全约束**（对齐 [LINK_AGGREGATION_AND_EASYTIER_FEASIBILITY.md](LINK_AGGREGATION_AND_EASYTIER_FEASIBILITY.md)）：EasyTier 的 `--socks5` 参数**仅接受端口号（不接受 `ip:port`）**且默认无鉴权监听所有接口 `0.0.0.0:<port>`；前端显式提示防火墙风险，后端强制校验字段/前导空白 `-`/控制字符，并在日志与命令预览中将 `--network-secret` 脱敏为 `***`。
   - 在 Mihomo YAML 中剥离订阅内重名节点/策略组后注入 `_sx_overlay_easytier` 回环 SOCKS5 出站，并将 `et.net` / 私有虚拟网段分流至此（Tailscale 网段与 `100.100.100.100/32` 保持 `DIRECT`）。
 - **模式 B（`external_coexist` · 外部客户端无损旁路共存）**：
   - 非破坏式发现已运行的 `et_*` / `Tailscale` 网卡、进程与 `tailscale status --json`（3s 超时、1 MiB 限流、`CREATE_NO_WINDOW`、`JobObject`）。

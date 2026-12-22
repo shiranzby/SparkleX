@@ -64,3 +64,6 @@ jobs:
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/sparklex-service.exe
             SHA256SUMS.txt
+            LICENSE
+            NOTICE
+            THIRD_PARTY_NOTICES.md
