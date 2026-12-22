@@ -250,9 +250,22 @@ pub fn restore_backup_bundle_with_policy(
     if force_disable_sysproxy {
         bundle.settings.system_proxy_enabled = false;
         bundle.settings.system_proxy_mode = "off".to_string();
+        // External imports must not silently register global Win32 hotkeys.
+        bundle.settings.hotkeys = crate::models::HotkeyConfig::default();
     }
     bundle.settings.advanced.normalize();
     bundle.settings.normalize_pac_fields();
+    crate::hotkeys::normalize_hotkey_config(&mut bundle.settings.hotkeys);
+    bundle.settings.floating_widget_x = bundle
+        .settings
+        .floating_widget_x
+        .filter(|&x| x > -30000)
+        .map(crate::clamp_floating_widget_coord);
+    bundle.settings.floating_widget_y = bundle
+        .settings
+        .floating_widget_y
+        .filter(|&y| y > -30000)
+        .map(crate::clamp_floating_widget_coord);
     crate::commands::validate_settings_input(&bundle.settings)?;
 
     // Ensure active_id references a profile present in the restored store.

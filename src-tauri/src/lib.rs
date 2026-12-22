@@ -54,6 +54,9 @@ fn create_main_window(
         .build()
     {
         Ok(_) => {
+            if let Ok(mut guard) = app.state::<AppState>().active_wv2_dir.lock() {
+                *guard = Some(primary_wv2_dir.to_path_buf());
+            }
             startup::append_startup_log(base_dir, "main window created successfully");
             Ok(())
         }
@@ -83,13 +86,109 @@ fn create_main_window(
             );
             WebviewWindowBuilder::from_config(app, &win_cfg)?
                 .visible(!start_minimized)
-                .data_directory(recovery_dir)
+                .data_directory(recovery_dir.clone())
                 .build()?;
+            if let Ok(mut guard) = app.state::<AppState>().active_wv2_dir.lock() {
+                *guard = Some(recovery_dir);
+            }
             startup::append_startup_log(
                 base_dir,
                 "main window created successfully (recovery dir)",
             );
             Ok(())
+        }
+    }
+}
+
+pub const FLOATING_WIDGET_LABEL: &str = "floating-widget";
+
+pub fn clamp_floating_widget_coord(v: i32) -> i32 {
+    v.clamp(-16000, 16000)
+}
+
+fn is_point_on_any_monitor(app: &AppHandle, x: i32, y: i32) -> bool {
+    let Ok(monitors) = app.available_monitors() else {
+        return true;
+    };
+    if monitors.is_empty() {
+        return true;
+    }
+    monitors.iter().any(|m| {
+        let pos = m.position();
+        let size = m.size();
+        let right = pos.x.saturating_add(size.width as i32);
+        let bottom = pos.y.saturating_add(size.height as i32);
+        x >= pos.x && x < right.saturating_sub(40) && y >= pos.y && y < bottom.saturating_sub(24)
+    })
+}
+
+pub fn reconcile_floating_widget_window(
+    app: &AppHandle,
+    settings: &models::AppSettings,
+    base_dir: &Path,
+) {
+    if !settings.floating_widget_enabled {
+        if let Some(w) = app.get_webview_window(FLOATING_WIDGET_LABEL) {
+            let _ = w.destroy();
+        }
+        return;
+    }
+    if let Some(w) = app.get_webview_window(FLOATING_WIDGET_LABEL) {
+        let _ = w.show();
+        return;
+    }
+    let wv2_dir = app
+        .state::<AppState>()
+        .active_wv2_dir
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| {
+            let elevated = startup::is_process_elevated();
+            let env_wv2 = std::env::var("WEBVIEW2_USER_DATA_FOLDER").ok();
+            startup::resolve_webview2_data_dir(base_dir, elevated, env_wv2.as_deref())
+        });
+    let _ = std::fs::create_dir_all(&wv2_dir);
+    let builder = WebviewWindowBuilder::new(
+        app,
+        FLOATING_WIDGET_LABEL,
+        tauri::WebviewUrl::App("index.html?window=floating-widget".into()),
+    )
+    .title("SparkleX 悬浮窗")
+    .inner_size(220.0, 64.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(true)
+    .data_directory(wv2_dir);
+    match builder.build() {
+        Ok(win) => {
+            let saved_pos = match (settings.floating_widget_x, settings.floating_widget_y) {
+                (Some(x), Some(y)) if x > -30000 && y > -30000 => {
+                    let cx = clamp_floating_widget_coord(x);
+                    let cy = clamp_floating_widget_coord(y);
+                    if is_point_on_any_monitor(app, cx, cy) {
+                        Some((cx, cy))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some((px, py)) = saved_pos {
+                let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                    px, py,
+                )));
+            }
+        }
+        Err(err) => {
+            startup::append_startup_log(
+                base_dir,
+                &format!("floating widget creation failed: {}", err),
+            );
         }
     }
 }
@@ -231,6 +330,7 @@ pub fn run() {
                     &init_s.hotkeys,
                     app.handle(),
                 );
+                reconcile_floating_widget_window(app.handle(), &init_s, &base_for_setup);
             }
 
             // Lightweight background subscription auto-update scheduler (every 10 minutes after 30s warm-up)
@@ -394,15 +494,35 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == FLOATING_WIDGET_LABEL {
+                    let app = window.app_handle().clone();
+                    let _ = window.hide();
+                    api.prevent_close();
+                    tauri::async_runtime::spawn(async move {
+                        let base = storage::app_data_dir();
+                        let state = app.state::<AppState>();
+                        let _ = commands::mutate_settings_in_dir(&base, &state, |s| {
+                            s.floating_widget_enabled = false;
+                        })
+                        .await;
+                        tray::refresh_tray(&app);
+                        let _ = app.emit("sparklex://state-changed", "floating-widget-closed");
+                    });
+                    return;
+                }
                 let s = storage::load_settings(&storage::app_data_dir());
                 if s.close_to_tray {
                     let _ = window.hide();
                     api.prevent_close();
                 } else {
+                    if let Some(fw) = window.app_handle().get_webview_window(FLOATING_WIDGET_LABEL) {
+                        let _ = fw.destroy();
+                    }
                     let base = storage::app_data_dir();
-                    let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
                     let state = window.app_handle().state::<AppState>();
+                    // Stop hotkeys BEFORE clearing system proxy so queued WM_HOTKEY cannot mutate during teardown.
                     state.hotkeys.stop();
+                    let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
                     state.pac_server.stop();
                     let _ = state.traffic_stats.flush_if_dirty();
                     state.overlay_mesh.stop();
@@ -532,15 +652,22 @@ pub fn run() {
             commands::ping_overlay_peer_cmd,
             commands::preview_overlay_yaml_rules_cmd,
             commands::get_pac_script_preview_cmd,
+            commands::set_floating_widget_visible_cmd,
+            commands::save_floating_widget_position_cmd,
+            commands::show_main_window_cmd,
+            commands::cycle_proxy_mode_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {
-        Ok(app) => app.run(move |_app, event| {
+        Ok(app) => app.run(move |app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if is_primary_for_exit.load(std::sync::atomic::Ordering::Acquire) {
+                    if let Some(fw) = app_handle.get_webview_window(FLOATING_WIDGET_LABEL) {
+                        let _ = fw.destroy();
+                    }
                     let s = storage::load_settings(&base_for_exit);
-                    let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base_for_exit, &s, false);
                     hotkeys_for_exit.stop();
+                    let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base_for_exit, &s, false);
                     pac_for_exit.stop();
                     let _ = traffic_for_exit.flush_if_dirty();
                     overlay_for_exit.stop();
@@ -562,5 +689,17 @@ pub fn run() {
             startup::show_fatal_error_dialog("SparkleX 启动失败", &dialog_body);
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod floating_widget_tests {
+    use super::clamp_floating_widget_coord;
+
+    #[test]
+    fn clamp_floating_widget_coord_bounds_extreme_values() {
+        assert_eq!(clamp_floating_widget_coord(-99999), -16000);
+        assert_eq!(clamp_floating_widget_coord(99999), 16000);
+        assert_eq!(clamp_floating_widget_coord(120), 120);
     }
 }

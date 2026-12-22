@@ -210,6 +210,7 @@ const HOTKEY_FIELDS: Array<{ key: keyof HotkeyConfig; label: string; hint: strin
 ]
 
 function formatKeyboardEventCombo(e: KeyboardEvent): string | null {
+  const code = e.code || ''
   const key = e.key
   if (key === 'Control' || key === 'Alt' || key === 'Shift' || key === 'Meta') {
     return null
@@ -222,16 +223,37 @@ function formatKeyboardEventCombo(e: KeyboardEvent): string | null {
   if (mods.length === 0) return ''
 
   let main = ''
-  if (/^[a-zA-Z0-9]$/.test(key)) {
+  let isFkey = false
+  if (/^Key([A-Z])$/.test(code)) {
+    main = code.slice(3)
+  } else if (/^Digit([0-9])$/.test(code)) {
+    main = code.slice(5)
+  } else if (/^F([1-9]|1[0-2])$/.test(code)) {
+    main = code
+    isFkey = true
+  } else if (code === 'Space' || key === ' ') {
+    main = 'Space'
+  } else if (['Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown'].includes(code || key)) {
+    main = code || key
+  } else if (/^[a-zA-Z0-9]$/.test(key)) {
     main = key.toUpperCase()
   } else if (/^F([1-9]|1[0-2])$/i.test(key)) {
     main = key.toUpperCase()
-  } else if (key === ' ') {
-    main = 'Space'
-  } else if (['Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown'].includes(key)) {
-    main = key
+    isFkey = true
   } else {
     return '__unsupported__'
+  }
+  if (!e.ctrlKey && !e.altKey && !e.metaKey && e.shiftKey && !isFkey) {
+    return '__shift_only__'
+  }
+  if (
+    e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !e.metaKey &&
+    ['C', 'V', 'X', 'Z', 'A', 'S', 'W', 'Q'].includes(main)
+  ) {
+    return '__blocked_edit__'
   }
   return [...mods, main].join('+')
 }
@@ -628,8 +650,16 @@ export function SettingsPage() {
   }
 
   useEffect(() => {
+    if (tab !== 'proxy_core' && recordingHotkey !== null) {
+      setRecordingHotkey(null)
+      setHotkeyErr(null)
+    }
+  }, [tab, recordingHotkey])
+
+  useEffect(() => {
     if (!recordingHotkey) return
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.repeat) return
       e.preventDefault()
       e.stopPropagation()
       if (e.key === 'Escape') {
@@ -643,11 +673,24 @@ export function SettingsPage() {
         setHotkeyErr('全局快捷键必须至少包含一个修饰键（Ctrl / Alt / Shift / Win）')
         return
       }
+      if (combo === '__shift_only__') {
+        setHotkeyErr('请勿仅使用 Shift + 字符作为全局快捷键（请搭配 Ctrl / Alt / Win）')
+        return
+      }
+      if (combo === '__blocked_edit__') {
+        setHotkeyErr('请勿占用常用编辑快捷键（Ctrl+C/V/X/Z/A/S/W/Q）')
+        return
+      }
       if (combo === '__unsupported__') {
         setHotkeyErr('仅支持字母、数字、F1–F12、Space、Insert、Delete、Home、End、PageUp、PageDown')
         return
       }
-      const current = useAppStore.getState().settings?.hotkeys ?? hotkeyCfg
+      const current: HotkeyConfig = useAppStore.getState().settings?.hotkeys ?? {
+        toggleWindow: '',
+        cycleSysproxy: '',
+        toggleTun: '',
+        cycleProxyMode: ''
+      }
       const dupEntry = HOTKEY_FIELDS.find(
         (f) => f.key !== recordingHotkey && (current[f.key] || '').toUpperCase() === combo.toUpperCase()
       )
@@ -663,7 +706,7 @@ export function SettingsPage() {
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [recordingHotkey, hotkeyCfg, patchSettings, notify])
+  }, [recordingHotkey, patchSettings, notify])
 
   const loadPacPreview = useCallback(async () => {
     const reqId = ++pacPreviewSeqRef.current
@@ -2648,6 +2691,16 @@ export function SettingsPage() {
                   />
                 </div>
               ))}
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs text-[var(--ink-2)]">悬浮流量状态窗（置顶迷你 HUD）</span>
+                <ToggleSwitch
+                  checked={Boolean(settings.floatingWidgetEnabled)}
+                  ariaLabel="悬浮流量状态窗"
+                  onChange={(next) => {
+                    safePatchSettings({ floatingWidgetEnabled: next })
+                  }}
+                />
+              </div>
               <div className="text-[11px] text-[var(--muted)] border-t border-[var(--line)] pt-2">
                 托管内核会随 SparkleX 自动启动。系统代理与 TUN 仍由各自独立开关控制。
               </div>

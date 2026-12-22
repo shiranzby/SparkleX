@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use crate::models::HotkeyConfig;
@@ -116,6 +117,21 @@ pub fn parse_hotkey_combo(raw: &str) -> Result<Option<ParsedHotkey>, String> {
             trimmed
         ));
     }
+    let is_fkey = (0x70..=0x7B).contains(&vk);
+    if !ctrl && !alt && !win && shift && !is_fkey {
+        return Err(format!(
+            "请勿仅使用 Shift + 字符作为全局快捷键（请搭配 Ctrl / Alt / Win）: {}",
+            trimmed
+        ));
+    }
+    if ctrl && !alt && !shift && !win {
+        if matches!(key_label.as_str(), "C" | "V" | "X" | "Z" | "A" | "S" | "W" | "Q") {
+            return Err(format!(
+                "快捷键 Ctrl+{} 为系统常用编辑键，请改用组合键（如 Ctrl+Alt+{}）",
+                key_label, key_label
+            ));
+        }
+    }
 
     let mut parts = Vec::new();
     if ctrl {
@@ -179,17 +195,21 @@ pub fn validate_hotkey_config(cfg: &HotkeyConfig) -> Result<(), String> {
 
 struct HotkeyThreadState {
     thread_id: u32,
+    stop_flag: Arc<AtomicBool>,
     join: JoinHandle<()>,
     fingerprint: String,
+    all_registered: bool,
 }
 
 pub struct HotkeyManager {
+    reconcile_lock: Mutex<()>,
     inner: Mutex<Option<HotkeyThreadState>>,
 }
 
 impl Default for HotkeyManager {
     fn default() -> Self {
         Self {
+            reconcile_lock: Mutex::new(()),
             inner: Mutex::new(None),
         }
     }
@@ -202,9 +222,13 @@ impl Drop for HotkeyManager {
 }
 
 impl HotkeyManager {
-    pub fn stop(&self) {
-        let taken = self.inner.lock().ok().and_then(|mut g| g.take());
+    fn stop_unlocked(&self) {
+        let taken = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.take()
+        };
         if let Some(st) = taken {
+            st.stop_flag.store(true, Ordering::Release);
             #[cfg(target_os = "windows")]
             unsafe {
                 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -215,14 +239,20 @@ impl HotkeyManager {
         }
     }
 
+    pub fn stop(&self) {
+        let _reconcile = self.reconcile_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.stop_unlocked();
+    }
+
     pub fn reconcile_if_live_app_dir(
         &self,
         base: &Path,
         cfg: &HotkeyConfig,
         app: &tauri::AppHandle,
     ) {
+        let _reconcile = self.reconcile_lock.lock().unwrap_or_else(|e| e.into_inner());
         if crate::storage::is_isolated_data_dir(base) || !crate::storage::is_live_app_dir(base) {
-            self.stop();
+            self.stop_unlocked();
             return;
         }
         let bindings: Vec<(HotkeyAction, ParsedHotkey)> = [
@@ -241,15 +271,16 @@ impl HotkeyManager {
             .collect::<Vec<_>>()
             .join(";");
 
-        if let Ok(guard) = self.inner.lock() {
+        {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref st) = *guard {
-                if st.fingerprint == fingerprint {
+                if st.fingerprint == fingerprint && st.all_registered {
                     return;
                 }
             }
         }
 
-        self.stop();
+        self.stop_unlocked();
         if bindings.is_empty() {
             return;
         }
@@ -258,28 +289,37 @@ impl HotkeyManager {
         {
             let app_handle = app.clone();
             let base_dir = base.to_path_buf();
-            let (tid_tx, tid_rx) = std::sync::mpsc::channel::<u32>();
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let stop_for_thread = Arc::clone(&stop_flag);
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel::<(u32, bool)>();
             let join = std::thread::Builder::new()
                 .name("sparklex-hotkeys".to_string())
                 .spawn(move || unsafe {
+                    use tauri::{Emitter, Manager};
                     use windows::Win32::System::Threading::GetCurrentThreadId;
                     use windows::Win32::UI::Input::KeyboardAndMouse::{
                         RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
                         MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
                     };
                     use windows::Win32::UI::WindowsAndMessaging::{
-                        GetMessageW, MSG, PeekMessageW, PM_NOREMOVE, WM_HOTKEY,
+                        GetMessageW, PeekMessageW, MSG, PM_NOREMOVE, WM_HOTKEY,
                     };
-                    use tauri::{Emitter, Manager};
 
-                    // Ensure the thread message queue exists before sending thread_id back.
+                    // Ensure the thread message queue exists before publishing thread_id.
                     let mut init_msg = MSG::default();
                     let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
                     let tid = GetCurrentThreadId();
-                    let _ = tid_tx.send(tid);
+                    if stop_for_thread.load(Ordering::Acquire) {
+                        let _ = ready_tx.send((tid, false));
+                        return;
+                    }
 
                     let mut registered_ids = Vec::new();
+                    let mut failed_labels = Vec::new();
                     for (action, hk) in &bindings {
+                        if stop_for_thread.load(Ordering::Acquire) {
+                            break;
+                        }
                         let mut mods = HOT_KEY_MODIFIERS(MOD_NOREPEAT.0);
                         if hk.ctrl {
                             mods |= MOD_CONTROL;
@@ -296,15 +336,33 @@ impl HotkeyManager {
                         if RegisterHotKey(None, action.id(), mods, hk.vk).is_ok() {
                             registered_ids.push(action.id());
                         } else {
+                            failed_labels.push(hk.normalized.clone());
                             crate::startup::append_startup_log(
                                 &base_dir,
                                 &format!("hotkey register failed: {}", hk.normalized),
                             );
                         }
                     }
+                    let all_ok = failed_labels.is_empty();
+                    if !all_ok && !stop_for_thread.load(Ordering::Acquire) {
+                        let _ = app_handle.emit(
+                            "sparklex://tray-error",
+                            format!("全局快捷键注册失败（可能被其他程序占用）：{}", failed_labels.join(", ")),
+                        );
+                    }
+                    let _ = ready_tx.send((tid, all_ok));
+                    if stop_for_thread.load(Ordering::Acquire) {
+                        for id in registered_ids {
+                            let _ = UnregisterHotKey(None, id);
+                        }
+                        return;
+                    }
 
                     let mut msg = MSG::default();
                     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                        if stop_for_thread.load(Ordering::Acquire) {
+                            break;
+                        }
                         if msg.message == WM_HOTKEY {
                             if let Some(action) = HotkeyAction::from_id(msg.wParam.0 as i32) {
                                 let handle = app_handle.clone();
@@ -327,7 +385,7 @@ impl HotkeyManager {
                                     HotkeyAction::CycleSysproxy => {
                                         tauri::async_runtime::spawn(async move {
                                             let st = handle.state::<crate::commands::AppState>();
-                                            let _ = crate::commands::mutate_settings_in_dir(
+                                            if let Err(err) = crate::commands::mutate_settings_in_dir(
                                                 &base_cl,
                                                 &st,
                                                 |s| {
@@ -340,7 +398,11 @@ impl HotkeyManager {
                                                     s.system_proxy_enabled = next != "off";
                                                 },
                                             )
-                                            .await;
+                                            .await
+                                            {
+                                                crate::startup::append_startup_log(&base_cl, &format!("hotkey sysproxy failed: {}", err));
+                                                let _ = handle.emit("sparklex://tray-error", err);
+                                            }
                                             crate::tray::refresh_tray(&handle);
                                             let _ = handle.emit("sparklex://state-changed", "hotkey-sysproxy");
                                         });
@@ -348,14 +410,18 @@ impl HotkeyManager {
                                     HotkeyAction::ToggleTun => {
                                         tauri::async_runtime::spawn(async move {
                                             let st = handle.state::<crate::commands::AppState>();
-                                            let _ = crate::commands::mutate_settings_in_dir(
+                                            if let Err(err) = crate::commands::mutate_settings_in_dir(
                                                 &base_cl,
                                                 &st,
                                                 |s| {
                                                     s.tun_enabled = !s.tun_enabled;
                                                 },
                                             )
-                                            .await;
+                                            .await
+                                            {
+                                                crate::startup::append_startup_log(&base_cl, &format!("hotkey tun failed: {}", err));
+                                                let _ = handle.emit("sparklex://tray-error", err);
+                                            }
                                             crate::tray::refresh_tray(&handle);
                                             let _ = handle.emit("sparklex://state-changed", "hotkey-tun");
                                         });
@@ -363,7 +429,7 @@ impl HotkeyManager {
                                     HotkeyAction::CycleProxyMode => {
                                         tauri::async_runtime::spawn(async move {
                                             let st = handle.state::<crate::commands::AppState>();
-                                            let _ = crate::commands::mutate_settings_in_dir(
+                                            if let Err(err) = crate::commands::mutate_settings_in_dir(
                                                 &base_cl,
                                                 &st,
                                                 |s| {
@@ -375,7 +441,11 @@ impl HotkeyManager {
                                                     .to_string();
                                                 },
                                             )
-                                            .await;
+                                            .await
+                                            {
+                                                crate::startup::append_startup_log(&base_cl, &format!("hotkey mode failed: {}", err));
+                                                let _ = handle.emit("sparklex://tray-error", err);
+                                            }
                                             crate::tray::refresh_tray(&handle);
                                             let _ = handle.emit("sparklex://state-changed", "hotkey-mode");
                                         });
@@ -391,13 +461,19 @@ impl HotkeyManager {
                 });
 
             if let Ok(handle) = join {
-                if let Ok(thread_id) = tid_rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                    if let Ok(mut guard) = self.inner.lock() {
+                match ready_rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                    Ok((thread_id, all_registered)) => {
+                        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                         *guard = Some(HotkeyThreadState {
                             thread_id,
+                            stop_flag,
                             join: handle,
                             fingerprint,
+                            all_registered,
                         });
+                    }
+                    Err(_) => {
+                        stop_flag.store(true, Ordering::Release);
                     }
                 }
             }
@@ -426,6 +502,8 @@ mod tests {
         assert_eq!(fkey.vk, 0x79);
 
         assert!(parse_hotkey_combo("K").is_err());
+        assert!(parse_hotkey_combo("Shift+K").is_err());
+        assert!(parse_hotkey_combo("Ctrl+C").is_err());
         assert!(parse_hotkey_combo("Ctrl+Shift").is_err());
         assert!(parse_hotkey_combo("Ctrl+A+B").is_err());
         assert!(parse_hotkey_combo("Ctrl+UnknownKey").is_err());

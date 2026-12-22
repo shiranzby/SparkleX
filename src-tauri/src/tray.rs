@@ -47,6 +47,7 @@ struct TraySnapshot {
     tooltip: String,
     sysproxy_mode: String,
     tun_checked: bool,
+    floating_widget_checked: bool,
     mode: String,
     profiles: Vec<(String, String, bool)>,
     primary_group: Option<(String, String, Vec<String>)>,
@@ -302,6 +303,7 @@ fn collect_tray_snapshot_sync(
         },
         sysproxy_mode: settings.effective_system_proxy_mode().to_string(),
         tun_checked: settings.tun_enabled,
+        floating_widget_checked: settings.floating_widget_enabled,
         mode,
         profiles,
         primary_group,
@@ -461,6 +463,14 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
 
     let copy_env_item =
         MenuItem::with_id(manager, "copy_env", "复制终端代理命令", true, None::<&str>)?;
+    let floating_item = CheckMenuItem::with_id(
+        manager,
+        "toggle_floating_widget",
+        "悬浮流量状态窗",
+        true,
+        snap.floating_widget_checked,
+        None::<&str>,
+    )?;
     let show_item = MenuItem::with_id(manager, "show", "打开主面板", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(manager, "quit", "退出 SparkleX", true, None::<&str>)?;
 
@@ -486,6 +496,7 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
             &group_submenu,
             &sep4,
             &copy_env_item,
+            &floating_item,
             &show_item,
             &quit_item,
         ],
@@ -757,11 +768,39 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                         notify_tray_error(app, "copy_env", &err, false);
                     }
                 }
+                "toggle_floating_widget" => {
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let base = app_data_dir();
+                        let state = handle.state::<AppState>();
+                        match mutate_settings_in_dir(&base, &state, |s| {
+                            s.floating_widget_enabled = !s.floating_widget_enabled;
+                        })
+                        .await
+                        {
+                            Ok(saved) => {
+                                let h2 = handle.clone();
+                                let base_cl = base.clone();
+                                let _ = handle.run_on_main_thread(move || {
+                                    crate::reconcile_floating_widget_window(&h2, &saved, &base_cl);
+                                });
+                            }
+                            Err(err) => {
+                                notify_tray_error(&handle, "tray-floating-widget", &err, false);
+                            }
+                        }
+                        refresh_tray(&handle);
+                        let _ = handle.emit("sparklex://state-changed", "tray-floating-widget");
+                    });
+                }
                 "quit" => {
                     let base = app_data_dir();
                     let s = load_settings(&base);
-                    let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
                     app.state::<AppState>().hotkeys.stop();
+                    let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
+                    if let Some(fw) = app.get_webview_window(crate::FLOATING_WIDGET_LABEL) {
+                        let _ = fw.destroy();
+                    }
                     app.state::<AppState>().pac_server.stop();
                     let _ = app.state::<AppState>().traffic_stats.flush_if_dirty();
                     app.state::<AppState>().overlay_mesh.stop();

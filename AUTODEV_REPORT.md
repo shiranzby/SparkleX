@@ -1,9 +1,15 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 08:40:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.3.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R62–R65（v0.3.0）Overlay 防火墙守卫 + 内置 PAC 与租约化 AutoConfigURL 双审通过并推送，继续推进 R66+` ｜ 基线：`160 Rust 单测 + 6 隔离集成 + 70 Vitest + 380 CDP`
+> 最后更新：`2026-12-22 10:10:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.4.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R66–R68（v0.4.0）Win32 全局快捷键 + 悬浮流量状态窗双审通过并推送，继续推进 Wave 7（R69+）` ｜ 基线：`162 Rust 单测 + 6 隔离集成 + 71 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R65）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R68）
+
+- **第 66–68 轮（已通过 · P1 · `v0.4.0` · 双审 `7A #2` / `7B #2` approve）：Win32 全局快捷键管理器 + 悬浮流量状态窗二级 WebviewWindow**
+  > 改动核心（R66 `75cf56e`）：新增零新依赖 `src-tauri/src/hotkeys.rs`（`RegisterHotKey`/`UnregisterHotKey` + 专用消息循环线程、`reconcile_lock` + `stop_flag` 串行启停、`is_isolated_data_dir || !is_live_app_dir` 严格 NO-OP、`all_registered` 失败重试、拒 `Shift+字符` 与 `Ctrl+C/V/X/Z/A/S/W/Q`、`sparklex://tray-error` 可见报错）；`models.rs`/`backup_webdav.rs` 新增 `HotkeyConfig` 与 `floating_widget_*`（外部备份导入清热键并归一化/裁剪坐标）；`Settings.tsx` 新增 `e.code` 按键录制卡片（支持 `Ctrl+Shift+1`、切 Tab 取消录制、IME/repeat 守卫）；`api.ts` 镜像 `parseAndNormalizeHotkeyCombo` 1:1 校验
+  > 改动核心（R67–R68 `v0.4.0`）：新增最小权限 `src-tauri/capabilities/floating-widget.json`（仅 `allow-listen`/`allow-unlisten`/`allow-start-dragging`）；新增透明圆角置顶 `FloatingWidget.tsx`（`220×64`、`?window=floating-widget` 路由、`storage` 主题联动、`e.detail !== 1` 双击打开主窗、`cycle_proxy_mode_cmd` 原子切模式、`pollingRef`/`cyclingRef` 防重入）；`lib.rs`/`commands.rs`/`tray.rs` 复用 `AppState.active_wv2_dir`（含 recovery 目录）、物理 DPI 坐标 + `is_point_on_any_monitor` 恢复与 `-32000` 哨兵拦截、`save_floating_widget_position_cmd` 无副作用落盘、退出时先停热键再清系统代理、备份恢复同步热键与悬浮窗；`Settings.tsx` 开关接入 Zustand 串行队列
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`cargo test --lib` **162/162**、`isolated_full_integration -- --test-threads=1` **6/6**、`pnpm typecheck` 0 错、`pnpm test` **71/71**（含 Round 51）、`pnpm build` 4.55s、`audit-layout-cdp.mjs` **380/380** 零问题零报错
+  > 独立双审：通过 — 首轮捕获无锁热键线程竞态、缺少 `floating-widget` capability ACL、DPI 物理/逻辑单位错配、recovery 目录缺失、陈旧全量覆盖、外部备份注册热键及 `e.key`/`Shift+1` 问题；全部清零后二轮 **`7A #2: approve`** 与 **`7B #2: approve`**（0 CRITICAL / 0 MAJOR）
 
 - **第 62–65 轮（已通过 · P1 · `v0.3.0` · 双审 `7A #3` / `7B #3` approve）：Windows 网络配置感知防火墙守卫 + 内置 PAC HTTP 服务与租约化 `AutoConfigURL`**
   > 改动核心（R62 `9462ac2`）：`overlay_mesh.rs` 新增零子进程 Win32 COM `INetworkListManager::GetNetworks(NLM_ENUM_NETWORK_CONNECTED)` 检测当前已连接网络配置（`public > domain > private > unknown`）与跨 PowerShell/CMD 换行分隔的非回环 IPv4/IPv6 TCP+UDP 阻断命令 `build_mode_a_firewall_command(port)`；`OverlayMesh.tsx` 新增 `overlay-net-profile-badge`、`overlay-firewall-card` 与 `overlay-public-net-modal`（无论 `dirty` 与否均拦截公网启动托管进程，并内置复制按钮与 `max-w-lg` `flex-wrap` footer）

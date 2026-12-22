@@ -6161,4 +6161,84 @@ describe('SparkleX core UI & interactions', () => {
       })
     }
   })
+
+  it('Round 51: Settings hotkey recorder validates/saves/clears combos and FloatingWidget renders telemetry & controls', async () => {
+    const prevSettings = useAppStore.getState().settings
+    const prevToast = useAppStore.getState().toast
+    try {
+      await useAppStore.getState().bootstrap()
+      const { SettingsPage } = await import('../pages/Settings')
+      const { FloatingWidget } = await import('../components/FloatingWidget')
+
+      const sv = render(<SettingsPage />)
+      fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+      expect(await sv.findByTestId('settings-hotkeys-card')).toBeInTheDocument()
+
+      // Record toggleWindow -> bare key & Shift-only rejected -> Ctrl+Shift+1 (code: Digit1) accepted -> duplicate rejected
+      fireEvent.click(sv.getByTestId('settings-hotkey-record-toggleWindow'))
+      fireEvent.keyDown(window, { key: 'k' })
+      expect(sv.getByRole('alert')).toHaveTextContent('修饰键')
+      fireEvent.keyDown(window, { key: 'K', shiftKey: true, code: 'KeyK' })
+      expect(sv.getByRole('alert')).toHaveTextContent('Shift')
+      fireEvent.keyDown(window, { key: '!', ctrlKey: true, shiftKey: true, code: 'Digit1' })
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.hotkeys?.toggleWindow).toBe('Ctrl+Shift+1')
+      })
+
+      // Duplicate check & tab-switch cancellation
+      fireEvent.click(sv.getByTestId('settings-hotkey-record-toggleTun'))
+      fireEvent.keyDown(window, { key: '!', ctrlKey: true, shiftKey: true, code: 'Digit1' })
+      expect(sv.getByRole('alert')).toHaveTextContent('已被')
+      fireEvent.click(sv.getByRole('tab', { name: '外观与字体' }))
+      fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+      expect(sv.getByTestId('settings-hotkey-record-toggleTun')).toHaveAttribute('aria-pressed', 'false')
+
+      // Floating widget toggle persists through Zustand queue and survives subsequent patchSettings
+      const fwToggle = sv.getByLabelText('悬浮流量状态窗')
+      fireEvent.click(fwToggle)
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.floatingWidgetEnabled).toBe(true)
+      })
+      fireEvent.click(sv.getByTestId('settings-hotkey-clear-toggleWindow'))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.hotkeys?.toggleWindow).toBe('')
+        expect(useAppStore.getState().settings?.floatingWidgetEnabled).toBe(true)
+      })
+
+      // Mock saveSettings normalizes & rejects alias/order duplicate
+      const cur = useAppStore.getState().settings!
+      await expect(
+        api.saveSettings({
+          ...cur,
+          hotkeys: {
+            toggleWindow: 'Alt+Control+S',
+            cycleSysproxy: 'Ctrl+Alt+S',
+            toggleTun: '',
+            cycleProxyMode: ''
+          }
+        })
+      ).rejects.toThrow(/冲突/)
+      sv.unmount()
+
+      // FloatingWidget renders speed, mode cycle, open main, and close button
+      const fw = render(<FloatingWidget />)
+      expect(await fw.findByTestId('floating-widget')).toBeInTheDocument()
+      expect(fw.getByTestId('floating-widget-up')).toHaveTextContent('/s')
+      expect(fw.getByTestId('floating-widget-down')).toHaveTextContent('/s')
+      const modeBtn = fw.getByTestId('floating-widget-mode')
+      expect(modeBtn).toHaveTextContent('规则')
+      fireEvent.click(modeBtn)
+      await waitFor(() => {
+        expect(fw.getByTestId('floating-widget-mode')).toHaveTextContent('全局')
+      })
+      fireEvent.click(fw.getByTestId('floating-widget-close'))
+      await waitFor(async () => {
+        expect((await api.getSettings()).floatingWidgetEnabled).toBe(false)
+      })
+      fw.unmount()
+    } finally {
+      if (prevSettings) await api.saveSettings(prevSettings)
+      useAppStore.setState({ settings: prevSettings, toast: prevToast })
+    }
+  })
 })
