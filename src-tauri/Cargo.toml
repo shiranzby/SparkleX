@@ -1,20 +1,20 @@
 [package]
-name = "sparklex"
-version = "0.9.0"
-default-run = "sparklex"
-description = "SparkleX - Windows Per-App & Chained Mihomo Proxy Manager"
+name = "prismline"
+version = "0.9.5"
+default-run = "prismline"
+description = "Prismline - Windows Per-App & Chained Mihomo Proxy Manager"
 authors = ["shiranzby"]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/shiranzby/SparkleX"
 edition = "2021"
 
 [lib]
-name = "sparklex_lib"
+name = "prismline_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "sparklex-service"
-path = "src/bin/sparklex_service.rs"
+name = "prismline-service"
+path = "src/bin/prismline_service.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

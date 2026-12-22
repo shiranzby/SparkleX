@@ -1,9 +1,13 @@
-# SparkleX 项目记忆（当前真相）
+# Prismline 项目记忆（当前真相 · 原名 SparkleX）
 
-- **路径**：`.`
+- **路径**：`.`（本地仓库目录名保留 `SparkleX`，远端仓库保持 `https://github.com/shiranzby/SparkleX`）
 - **技术栈**：Rust + Tauri v2 + React 19 + TypeScript + Vite + Tailwind CSS v4 + Mihomo
+- **品牌重构与兼容性矩阵（`v0.9.5` · 2026-12-22）**：
+  - **已统一为 `Prismline`**：`productName`/`mainBinaryName`/`identifier`（`app.prismline.desktop`）、`Prismline.exe`/`prismline-service.exe`、`PrismlineService`/`\\.\pipe\PrismlineService`/`%ProgramData%\PrismlineService`、`Prismline EasyTier SOCKS5 Block Non-Loopback`、`%LOCALAPPDATA%\Prismline`、`%LOCALAPPDATA%\Programs\Prismline\`、`Desktop\Prismline.lnk`、`HKCU\Run\Prismline`、`prismline://`（同 `clash://`/`mihomo://`）、`prismline://*` 事件、`prismline-main-tray`、`PROCESS-NAME,prismline.exe,DIRECT`、`tun.exclude-process`、`prismline-backup-*.json`、`prismline-workspace-preset`、`docs/brand/` 备案三资产（启用的蓝调磨砂三棱镜主图标、24×24 托盘 SVG 参考、归档备选立方体）、7 层 RGBA `icon.ico`（16..256）与「棱镜蓝」强调色；
+  - **向后兼容保留**：`SPARKLEX_DATA_DIR` 环境变量回退、非破坏式一次性原子迁移（`%LOCALAPPDATA%\SparkleX` → `%LOCALAPPDATA%\Prismline`，隔离/便携模式硬禁用，新目录 sibling `.migrating-*` 原子 `fs::rename`，已存在空目录延后写 `profiles.json`/`settings.json` 并传播写入错误再写 `.migrated-from-sparklex`）、`sparklex://` 深链接、`sparklex-backup-*.json`（`backup_sort_key` 跨前缀按时间戳倒序）、`sparklex-workspace-preset` 导入、`localStorage` 读回退键、`_sx_*`/`__SX_*` 内部 YAML 标识符、`.sx-*` CSS、`data-skin="sparkle"`、GPL-3.0 §7(b) 署名与远端更新地址 `shiranzby/SparkleX`；
+  - **发行与双审基线（`v0.9.5`）**：`cargo check --all-targets` 0 警告、`cargo test --lib` **175/175**、`isolated_full_integration` **9/9**（`it_02` 因 live `SparkleX.exe` 触碰 `%LOCALAPPDATA%\SparkleX` mtime 单跑 2.65s 通过）、`pnpm typecheck` 0 错、`pnpm test` **78/78**、`pnpm build` 3.81s（0 警告，最大 chunk `app-shared` `334.55 kB`）、`audit-layout-cdp.mjs` **400/400**（`findingsCount: 0`）、静态门禁全 `0`；双审二轮 **`7A: approve`** / **`7B: approve`**；`Prismline.exe`（`34,213,376` B，`SHA256=136E92FAFDFBCE4F8D6A949997BB9B3CDD0BBFC5431EA2CFE5AFD2175817A33F`）、`prismline-service.exe`（`1,123,840` B，`SHA256=B255A1D8D3774C3281B57F227A774BB3CCF6BF6F3C5482E943C29D892F3C88A0`），均具 `Medium Mandatory Level:(NW)`；4s 隔离 GUI 冒烟 `EXITED=False`、`ORPHAN_MIHOMO=0`、`main window created successfully`、`CRASH_FILES=0`、`MIGRATED_MARKER=False`、`PRISMLINE_DATA_UNCHANGED=True`；宿主机 `:7890`/`:17890`/`SparkleX.exe`/`SparkleX.lnk`/`HKCU` 代理与协议注册表 100% 零改动。
 - **安全基线**：
-  - 数据目录隔离在 `%LOCALAPPDATA%\SparkleX\`（`SPARKLEX_DATA_DIR` 可覆盖）；
+  - 数据目录隔离在 `%LOCALAPPDATA%\Prismline\`（`PRISMLINE_DATA_DIR` 主用、`SPARKLEX_DATA_DIR` 兼容回退）；
   - 默认隔离端口 `17890` (mixed) / `17897` (controller)，绝不接管用户 7890 主 Sparkle、不改写系统代理与用户原有 DNS；
   - 默认 `dns.enhanced-mode = redir-host` + `dns_override_protection = true`。
 - **已完成基线（Phase 1 + R1~R14 全部收口）**：

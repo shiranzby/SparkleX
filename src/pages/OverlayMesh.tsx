@@ -380,11 +380,11 @@ export function OverlayMeshPage() {
   const firewallCmd =
     snap?.firewallLoopbackCommand ||
     [
-      'netsh advfirewall firewall delete rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback"',
-      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${previewPort} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
-      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${previewPort} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`,
-      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${previewPort} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
-      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${previewPort} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`
+      'netsh advfirewall firewall delete rule name="Prismline EasyTier SOCKS5 Block Non-Loopback"',
+      `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${previewPort} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
+      `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${previewPort} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`,
+      `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${previewPort} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
+      `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${previewPort} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`
     ].join('\n')
   const netProfileMeta = (() => {
     switch (snap?.windowsNetworkProfile) {

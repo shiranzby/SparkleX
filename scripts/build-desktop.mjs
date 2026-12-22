@@ -8,8 +8,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
 const releaseDir = path.join(rootDir, 'src-tauri', 'target', 'release')
 const depsDir = path.join(releaseDir, 'deps')
-const exePath = path.join(releaseDir, 'sparklex.exe')
-const serviceExePath = path.join(releaseDir, 'sparklex-service.exe')
+const exePath = path.join(releaseDir, 'prismline.exe')
+const serviceExePath = path.join(releaseDir, 'prismline-service.exe')
 
 function runCommand(cmd, args, opts = {}) {
   const result = spawnSync(cmd, args, {
@@ -31,7 +31,7 @@ function runCommand(cmd, args, opts = {}) {
 
 if (process.platform === 'win32') {
   runCommand('cmd.exe', ['/d', '/s', '/c', 'pnpm tauri build --no-bundle'])
-  runCommand('cargo', ['build', '--release', '--bin', 'sparklex-service'], {
+  runCommand('cargo', ['build', '--release', '--bin', 'prismline-service'], {
     cwd: path.join(rootDir, 'src-tauri')
   })
 } else {

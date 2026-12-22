@@ -148,7 +148,7 @@ function parseAndNormalizeHotkeyCombo(raw: string): string | null {
 let mockSettings: AppSettings = {
   uiMode: 'simple',
   skin: 'sparkle',
-  brandName: 'SparkleX',
+  brandName: 'Prismline',
   brandSubtitle: '按应用分流 · 链式代理 · 自愈工作台',
   mixedPort: 17890,
   controllerPort: 17897,
@@ -175,7 +175,7 @@ let mockSettings: AppSettings = {
     url: 'https://dav.jianguoyun.com/dav/',
     username: '',
     password: '',
-    backupPath: 'SparkleX'
+    backupPath: 'Prismline'
   },
   delayTestUrl: 'https://www.gstatic.com/generate_204',
   advanced: structuredClone(DEFAULT_ADVANCED_CUSTOMIZATION),
@@ -531,7 +531,7 @@ export const api = {
     const item: CustomFontMeta = {
       id: `font-${Date.now()}`,
       displayName: sourcePath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || 'PingFangSC',
-      familyName: familyHint || 'SparkleX-PingFang-Custom',
+      familyName: familyHint || 'Prismline-PingFang-Custom',
       fileName: 'PingFangSC-Regular.ttf',
       format: 'truetype',
       sizeBytes: 102400,
@@ -847,10 +847,10 @@ export const api = {
     if (isTauriEnv()) return tauriInvoke('get_geo_assets_cmd')
     const nowIso = new Date(Date.now() - 14_400_000).toISOString()
     return [
-      { key: 'geoip', fileName: 'geoip.dat', exists: true, sizeBytes: 18_420_000, modifiedAt: nowIso, path: '%LOCALAPPDATA%\\SparkleX\\work\\geoip.dat' },
-      { key: 'geosite', fileName: 'geosite.dat', exists: true, sizeBytes: 4_850_000, modifiedAt: nowIso, path: '%LOCALAPPDATA%\\SparkleX\\work\\geosite.dat' },
-      { key: 'mmdb', fileName: 'country.mmdb', exists: true, sizeBytes: 6_120_000, modifiedAt: nowIso, path: '%LOCALAPPDATA%\\SparkleX\\work\\country.mmdb' },
-      { key: 'asn', fileName: 'GeoLite2-ASN.mmdb', exists: false, sizeBytes: 0, modifiedAt: null, path: '%LOCALAPPDATA%\\SparkleX\\work\\GeoLite2-ASN.mmdb' }
+      { key: 'geoip', fileName: 'geoip.dat', exists: true, sizeBytes: 18_420_000, modifiedAt: nowIso, path: '%LOCALAPPDATA%\\Prismline\\work\\geoip.dat' },
+      { key: 'geosite', fileName: 'geosite.dat', exists: true, sizeBytes: 4_850_000, modifiedAt: nowIso, path: '%LOCALAPPDATA%\\Prismline\\work\\geosite.dat' },
+      { key: 'mmdb', fileName: 'country.mmdb', exists: true, sizeBytes: 6_120_000, modifiedAt: nowIso, path: '%LOCALAPPDATA%\\Prismline\\work\\country.mmdb' },
+      { key: 'asn', fileName: 'GeoLite2-ASN.mmdb', exists: false, sizeBytes: 0, modifiedAt: null, path: '%LOCALAPPDATA%\\Prismline\\work\\GeoLite2-ASN.mmdb' }
     ]
   },
 
@@ -924,11 +924,11 @@ export const api = {
     return {
       running,
       pid: running ? 12345 : null,
-      mihomoPath: 'C:\\Users\\Demo\\AppData\\Local\\SparkleX\\bin\\mihomo.exe',
+      mihomoPath: 'C:\\Users\\Demo\\AppData\\Local\\Prismline\\bin\\mihomo.exe',
       version: 'mihomo-preview',
       mixedPort: mockSettings.mixedPort,
       controllerPort: mockSettings.controllerPort,
-      configPath: '%LOCALAPPDATA%\\SparkleX\\work\\runtime-config.yaml',
+      configPath: '%LOCALAPPDATA%\\Prismline\\work\\runtime-config.yaml',
       lastError: null
     }
   },
@@ -1093,7 +1093,7 @@ export const api = {
     if (isTauriEnv()) return tauriInvoke('get_core_logs_cmd')
     if (mockCoreLogsCleared) return []
     return [
-      '[SparkleX] Mock preview mode active (Browser / Vitest)',
+      '[Prismline] Mock preview mode active (Browser / Vitest)',
       'time="2026-12-17T08:00:01Z" level=info msg="[TCP] 127.0.0.1:52410 --> generativelanguage.googleapis.com:443 match PROCESS-PATH(Antigravity.exe) using SG-VPS"',
       'time="2026-12-17T08:00:05Z" level=warning msg="DNS response slowly on https://user:secret@example.com/sub?token=abc123"',
       'time="2026-12-17T08:00:09Z" level=error msg="Dial SG-HY2 failed: password=my-pass-word C:\\\\Users\\\\Alice\\\\key"'
@@ -1146,14 +1146,14 @@ export const api = {
     if (isTauriEnv()) return tauriInvoke('get_app_logs_cmd')
     if (mockAppLogsCleared) return []
     return [
-      '[2026-12-17T08:00:00Z] Desktop startup integrity=Medium path=C:\\Users\\Alice\\AppData\\Roaming\\SparkleX',
+      '[2026-12-17T08:00:00Z] Desktop startup integrity=Medium path=C:\\Users\\Alice\\AppData\\Local\\Prismline',
       '[2026-12-17T08:00:02Z] Core started on mixed=17890 controller=17897'
     ]
   },
 
   async exportDiagnosticBundle(content: string): Promise<string> {
     if (isTauriEnv()) return tauriInvoke('export_diagnostic_bundle_cmd', { content })
-    return `C:\\Users\\MockUser\\AppData\\Roaming\\SparkleX\\logs\\sparklex-diagnostic-mock-${content.length}.log`
+    return `C:\\Users\\MockUser\\AppData\\Roaming\\Prismline\\logs\\prismline-diagnostic-mock-${content.length}.log`
   },
 
   async getWinDivertStatus(): Promise<WinDivertStatus> {
@@ -1680,7 +1680,7 @@ export const api = {
 
   async openDataDir(): Promise<string> {
     if (isTauriEnv()) return tauriInvoke('open_data_dir_cmd')
-    return 'C:\\Users\\MockUser\\AppData\\Roaming\\SparkleX'
+    return 'C:\\Users\\MockUser\\AppData\\Local\\Prismline'
   },
 
   async probeProxyNodeIppure(proxyName: string, forceRefresh = false): Promise<ExitIpInfo> {
@@ -1748,12 +1748,12 @@ export const api = {
 
   async webdavUploadBackup(): Promise<string> {
     if (isTauriEnv()) return tauriInvoke('webdav_upload_backup_cmd')
-    return `sparklex-backup-${Date.now()}.json`
+    return `prismline-backup-${Date.now()}.json`
   },
 
   async webdavListBackups(): Promise<string[]> {
     if (isTauriEnv()) return tauriInvoke('webdav_list_backups_cmd')
-    return ['sparklex-backup-20261219-060000.json']
+    return ['prismline-backup-20261222-060000.json']
   },
 
   async webdavRestoreBackup(filename: string): Promise<AppSettings> {
@@ -2135,7 +2135,7 @@ export const api = {
       ? (mockSettings.systemProxyMode === 'pac' ? 'pac' : 'manual')
       : 'off'
     const script = [
-      '// SparkleX Auto-Generated PAC Script',
+      '// Prismline Auto-Generated PAC Script',
       'function FindProxyForURL(url, host) {',
       `  var bypass = ${JSON.stringify(bypass)};`,
       '  if (isPlainHostName(host) || host === "localhost") return "DIRECT";',
@@ -2178,33 +2178,33 @@ export const api = {
       pipeReachable: false,
       protocolVersion: 1,
       servicePid: null,
-      message: '尚未安装 SparkleXService（可选；默认零权限 RuleInject 无需服务）',
+      message: '尚未安装 PrismlineService（可选；默认零权限 RuleInject 无需服务）',
       canManage: true
     }
   },
 
-  async installSparklexService(): Promise<ServiceStatusSnapshot> {
-    if (isTauriEnv()) return tauriInvoke('install_sparklex_service_cmd')
+  async installPrismlineService(): Promise<ServiceStatusSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('install_prismline_service_cmd')
     return {
       installed: true,
       running: true,
       pipeReachable: true,
       protocolVersion: 1,
       servicePid: 48210,
-      message: 'SparkleXService 运行中且 Named Pipe 鉴权连通（浏览器预览模拟）',
+      message: 'PrismlineService 运行中且 Named Pipe 鉴权连通（浏览器预览模拟）',
       canManage: true
     }
   },
 
-  async uninstallSparklexService(): Promise<ServiceStatusSnapshot> {
-    if (isTauriEnv()) return tauriInvoke('uninstall_sparklex_service_cmd')
+  async uninstallPrismlineService(): Promise<ServiceStatusSnapshot> {
+    if (isTauriEnv()) return tauriInvoke('uninstall_prismline_service_cmd')
     return {
       installed: false,
       running: false,
       pipeReachable: false,
       protocolVersion: 1,
       servicePid: null,
-      message: '已卸载 SparkleXService（浏览器预览模拟）',
+      message: '已卸载 PrismlineService（浏览器预览模拟）',
       canManage: true
     }
   },
@@ -2404,6 +2404,7 @@ export const api = {
 
   async setUrlSchemeEnabled(enabled: boolean): Promise<UrlSchemeStatus> {
     if (isTauriEnv()) return tauriInvoke('set_url_scheme_enabled_cmd', { enabled })
+    mockUrlSchemeStatus.prismlineRegistered = enabled
     mockUrlSchemeStatus.clashRegistered = enabled
     mockUrlSchemeStatus.mihomoRegistered = enabled
     mockUrlSchemeStatus.registeredExe = enabled ? `"${mockUrlSchemeStatus.currentExe}" "%1"` : null
@@ -2435,8 +2436,8 @@ export const api = {
   async checkAppRelease(useProxy: boolean): Promise<CoreReleaseCheck> {
     if (isTauriEnv()) return tauriInvoke('check_app_release_cmd', { useProxy })
     return {
-      currentVersion: '0.8.0',
-      latestVersion: 'v0.8.0',
+      currentVersion: '0.9.5',
+      latestVersion: 'v0.9.5',
       publishedAt: '2026-12-22T00:00:00Z',
       releaseUrl: 'https://github.com/shiranzby/SparkleX/releases',
       downloadUrl: null,
@@ -2450,12 +2451,13 @@ export const api = {
 }
 
 const mockUrlSchemeStatus: UrlSchemeStatus = {
+  prismlineRegistered: false,
   clashRegistered: false,
   mihomoRegistered: false,
   registeredExe: null,
-  currentExe: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\SparkleX\\SparkleX.exe',
+  currentExe: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\Prismline\\Prismline.exe',
   portableMode: false,
-  dataDir: 'C:\\Users\\Demo\\AppData\\Local\\SparkleX',
+  dataDir: 'C:\\Users\\Demo\\AppData\\Local\\Prismline',
   canManage: true
 }
 
@@ -2482,7 +2484,7 @@ let mockOverlayMeshConfig: OverlayMeshConfig = {
   easytierBinaryPath: '',
   easytierSocks5Port: 17902,
   easytierIpv4: '10.144.144.2',
-  easytierNetworkName: 'sparklex-home',
+  easytierNetworkName: 'prismline-home',
   easytierNetworkSecret: 'mock-secret-value',
   easytierPeers: ['tcp://public.easytier.top:11010']
 }
@@ -2680,11 +2682,11 @@ function buildMockOverlayMeshSnapshot(): OverlayMeshSnapshot {
     socks5BindWarning: MOCK_SOCKS5_BIND_WARNING,
     windowsNetworkProfile: 'private',
     firewallLoopbackCommand: [
-      'netsh advfirewall firewall delete rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback"',
-      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
-      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`,
-      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
-      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`
+      'netsh advfirewall firewall delete rule name="Prismline EasyTier SOCKS5 Block Non-Loopback"',
+      `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
+      `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`,
+      `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
+      `netsh advfirewall firewall add rule name="Prismline EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`
     ].join('\n'),
     peers: [
       {

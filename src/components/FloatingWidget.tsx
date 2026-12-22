@@ -22,7 +22,9 @@ function applyWidgetTheme(accentColor?: string) {
   if (typeof document === 'undefined') return
   let stored = 'light'
   try {
-    stored = localStorage.getItem('sparklex-theme') === 'dark' ? 'dark' : 'light'
+    const raw =
+      localStorage.getItem('prismline-theme') ?? localStorage.getItem('sparklex-theme')
+    stored = raw === 'dark' ? 'dark' : 'light'
   } catch {
     stored = 'light'
   }
@@ -71,7 +73,8 @@ export function FloatingWidget() {
     mountedRef.current = true
     applyWidgetTheme(accentColorRef.current)
     const onStorage = (e: StorageEvent) => {
-      if (e.key === 'sparklex-theme') applyWidgetTheme(accentColorRef.current)
+      if (e.key === 'prismline-theme' || e.key === 'sparklex-theme')
+        applyWidgetTheme(accentColorRef.current)
     }
     window.addEventListener('storage', onStorage)
     return () => {

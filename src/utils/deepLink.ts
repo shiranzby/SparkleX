@@ -5,7 +5,7 @@ export function unwrapSubscriptionDeepLink(raw: string): string | null {
   if (!trimmed || trimmed.length > MAX_DEEP_LINK_LEN || /[\x00-\x1f\x7f]/.test(trimmed)) {
     return null
   }
-  if (!/^(clash|mihomo):\/\//i.test(trimmed)) return null
+  if (!/^(prismline|clash|mihomo|sparklex):\/\//i.test(trimmed)) return null
   try {
     const parsed = new URL(trimmed)
     let target = ''

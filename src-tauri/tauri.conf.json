@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SparkleX",
-  "version": "0.9.0",
-  "identifier": "cc.shyai.sparklex",
+  "productName": "Prismline",
+  "mainBinaryName": "prismline",
+  "version": "0.9.5",
+  "identifier": "app.prismline.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "SparkleX",
+        "title": "Prismline",
         "width": 1220,
         "height": 800,
         "minWidth": 960,

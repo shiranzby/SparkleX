@@ -134,7 +134,7 @@ export function App() {
     void import('@tauri-apps/api/event')
       .then(async ({ listen }) => {
         if (disposed) return
-        const fn1 = await listen('sparklex://state-changed', () => {
+        const fn1 = await listen('prismline://state-changed', () => {
           void syncFromBackendEvent()
         })
         if (disposed) {
@@ -142,7 +142,7 @@ export function App() {
           return
         }
         unlistenState = fn1
-        const fn2 = await listen<string>('sparklex://deep-link-import', (ev) => {
+        const fn2 = await listen<string>('prismline://deep-link-import', (ev) => {
           if (typeof ev.payload === 'string' && ev.payload.trim()) {
             receivedWarmDeepLink = true
             setPendingDeepLinkUrl(ev.payload)
@@ -155,7 +155,7 @@ export function App() {
           return
         }
         unlistenDeepLink = fn2
-        const fn3 = await listen<string>('sparklex://tray-error', (ev) => {
+        const fn3 = await listen<string>('prismline://tray-error', (ev) => {
           if (typeof ev.payload === 'string' && ev.payload.trim()) {
             useAppStore.getState().notify('err', `托盘操作失败：${ev.payload}`)
           }
@@ -189,7 +189,7 @@ export function App() {
         role="status"
         className="h-screen w-screen flex items-center justify-center bg-[var(--bg)] text-[var(--muted)] text-sm"
       >
-        正在初始化 SparkleX...
+        正在初始化 Prismline...
       </div>
     )
   }

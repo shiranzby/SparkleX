@@ -337,7 +337,7 @@ export function LogsPage() {
 
   const buildDiagnosticHeader = useCallback(() => {
     const lines = [
-      `=== SparkleX Diagnostic Bundle ===`,
+      `=== Prismline Diagnostic Bundle ===`,
       `GeneratedAt: ${new Date().toISOString()}`,
       `CoreRunning: ${coreStatus?.running ? 'true' : 'false'}`,
       `CoreVersion: ${coreStatus?.version ?? 'unknown'}`,

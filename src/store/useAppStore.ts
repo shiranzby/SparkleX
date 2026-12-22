@@ -42,7 +42,7 @@ function hexRelativeLuminance(hex: string): number | null {
   return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
 }
 
-const CUSTOM_CSS_STYLE_ID = 'sparklex-custom-css'
+const CUSTOM_CSS_STYLE_ID = 'prismline-custom-css'
 let filterIntentSeq = 0
 let toastIdSeq = 0
 let selectProxyReqSeq = 0
@@ -88,11 +88,11 @@ export function applyVisualCustomizationToDocument(settings: AppSettings): void 
   const root = document.documentElement
   root.dataset.skin = 'sparkle'
   try {
-    localStorage.setItem('sparklex-skin', 'sparkle')
+    localStorage.setItem('prismline-skin', 'sparkle')
   } catch {
     // ignore storage quota/restricted webview errors
   }
-  document.title = settings.brandName || 'SparkleX'
+  document.title = settings.brandName || 'Prismline'
   applyBrandAccentTokens(root, adv.accentColor)
   root.style.setProperty('--sidebar-base-w', `${adv.sidebarWidth}px`)
   root.style.setProperty('--ui-scale', String((adv.uiScalePct || 100) / 100))
@@ -123,12 +123,15 @@ export function applyVisualCustomizationToDocument(settings: AppSettings): void 
   }
 }
 
-const PROXY_OPEN_GROUPS_KEY = 'sparklex-proxy-open-groups'
+const PROXY_OPEN_GROUPS_KEY = 'prismline-proxy-open-groups'
+const LEGACY_PROXY_OPEN_GROUPS_KEY = 'sparklex-proxy-open-groups'
 
 function loadPersistedOpenGroups(): Record<string, boolean> {
   if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(PROXY_OPEN_GROUPS_KEY)
+    const raw =
+      localStorage.getItem(PROXY_OPEN_GROUPS_KEY) ??
+      localStorage.getItem(LEGACY_PROXY_OPEN_GROUPS_KEY)
     if (!raw) return {}
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
@@ -341,7 +344,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
                 api.readCustomFontDataUrl
               )
             } catch (fontErr) {
-              console.warn('[SparkleX] 应用字体失败（设置已保存）:', fontErr)
+              console.warn('[Prismline] 应用字体失败（设置已保存）:', fontErr)
             }
             if (mySeq === settingsWriteSeq) {
               lastOptimisticSettings = null

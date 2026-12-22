@@ -11,14 +11,14 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{watch, Semaphore};
 use uuid::Uuid;
 
-pub const DEFAULT_SERVICE_NAME: &str = "SparkleXService";
-pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\SparkleXService";
+pub const DEFAULT_SERVICE_NAME: &str = "PrismlineService";
+pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\PrismlineService";
 pub const SERVICE_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_PIPE_INSTANCES: usize = 16;
 pub const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SERVICE_TOKEN_FILE: &str = "service-token.key";
-pub const FIREWALL_RULE_NAME: &str = "SparkleX EasyTier SOCKS5 Block Non-Loopback";
+pub const FIREWALL_RULE_NAME: &str = "Prismline EasyTier SOCKS5 Block Non-Loopback";
 pub const ADMIN_ONLY_SDDL: &str = "O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 pub const SCM_PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)";
 pub const STANDALONE_PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)";
@@ -101,9 +101,9 @@ impl ServiceResponse {
     }
 }
 
-/// Returns the fixed machine-level directory owned by SYSTEM/Administrators (`%ProgramData%\SparkleXService`)
+/// Returns the fixed machine-level directory owned by SYSTEM/Administrators (`%ProgramData%\PrismlineService`)
 /// resolved via `SHGetKnownFolderPath(FOLDERID_ProgramData)` (ignoring caller-controlled env vars).
-/// Never honors `SPARKLEX_DATA_DIR`, `%LOCALAPPDATA%`, or `Temp`.
+/// Never honors `PRISMLINE_DATA_DIR`, `SPARKLEX_DATA_DIR`, `%LOCALAPPDATA%`, or `Temp`.
 pub fn service_program_data_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -118,13 +118,13 @@ pub fn service_program_data_dir() -> PathBuf {
                 if let Some(dir) = s {
                     let trimmed = dir.trim();
                     if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
-                        return PathBuf::from(trimmed).join("SparkleXService");
+                        return PathBuf::from(trimmed).join("PrismlineService");
                     }
                 }
             }
         }
     }
-    PathBuf::from(r"C:\ProgramData\SparkleXService")
+    PathBuf::from(r"C:\ProgramData\PrismlineService")
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1111,7 +1111,7 @@ mod tests {
 
     #[test]
     fn launch_path_allowlist_blocks_arbitrary_binaries_ads_and_outside_configs() {
-        let tmp = std::env::temp_dir().join(format!("sparklex-svc-test-{}", Uuid::new_v4().simple()));
+        let tmp = std::env::temp_dir().join(format!("prismline-svc-test-{}", Uuid::new_v4().simple()));
         let bin_dir = tmp.join("bin");
         let work_dir = tmp.join("work");
         fs::create_dir_all(&bin_dir).unwrap();
@@ -1165,7 +1165,7 @@ mod tests {
                 request: ServiceRequest::Ping,
             },
             &tok,
-            Path::new(r"C:\ProgramData\SparkleXService"),
+            Path::new(r"C:\ProgramData\PrismlineService"),
             &child_state,
         );
         assert!(!bad.ok);

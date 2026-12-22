@@ -543,7 +543,7 @@ pub(crate) fn format_command_failure(
     let cmd_str = format!("{} {}", program, args.join(" "));
     if program.eq_ignore_ascii_case("netsh") && args.first() == Some(&"winhttp") {
         format!(
-            "命令 {} 执行失败: {}（WinHTTP 为系统级代理配置，请以管理员身份运行 SparkleX 后重试）",
+            "命令 {} 执行失败: {}（WinHTTP 为系统级代理配置，请以管理员身份运行 Prismline 后重试）",
             cmd_str, body
         )
     } else {
@@ -913,7 +913,7 @@ pub fn run_six_layer_audit_in_dir(_base: &Path, settings: &AppSettings) -> SixLa
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "存活端口: {}（SparkleX 隔离端口 {}{}）",
+                "存活端口: {}（Prismline 隔离端口 {}{}）",
                 formatted,
                 settings.mixed_port,
                 if conflict_7890 { "，已自动避让 7890" } else { "" }

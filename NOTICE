@@ -1,4 +1,4 @@
-SparkleX
+Prismline (formerly SparkleX)
 Copyright (C) 2026 shiranzby
 
 Original Repository: https://github.com/shiranzby/SparkleX
@@ -13,13 +13,13 @@ or (at your option) any later version (see LICENSE).
 
 In accordance with Section 7(b) of the GNU General Public License
 Version 3, any distribution, fork, modification, or derivative work of
-SparkleX (in source or binary form) MUST preserve the following legal
-notices and author attributions:
+Prismline / SparkleX (in source or binary form) MUST preserve the following
+legal notices and author attributions:
 
 1. Retain this NOTICE file and the LICENSE file verbatim.
 2. Preserve the copyright notice: "Copyright (C) 2026 shiranzby".
-3. Preserve clear attribution to the original project name ("SparkleX")
-   and original repository URL ("https://github.com/shiranzby/SparkleX").
+3. Preserve clear attribution to the product name ("Prismline", formerly
+   "SparkleX") and original repository URL ("https://github.com/shiranzby/SparkleX").
 4. Preserve visible attribution to the original author ("shiranzby")
    and repository URL in the application's About / Legal Notices UI or
    equivalent user-facing documentation.

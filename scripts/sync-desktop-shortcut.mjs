@@ -51,7 +51,7 @@ function sha256File(filePath) {
 
 function cleanupOldBinaries(installDir) {
   for (const name of readdirSync(installDir)) {
-    if (!/^(SparkleX|sparklex-service)\.old-\d+\.exe$/i.test(name)) continue
+    if (!/^(Prismline|prismline-service)\.old-\d+\.exe$/i.test(name)) continue
     try {
       unlinkSync(path.join(installDir, name))
     } catch {
@@ -60,7 +60,7 @@ function cleanupOldBinaries(installDir) {
   }
 }
 
-function swapInstalledBinary(newExePath, installedExe, installDir, baseName = 'SparkleX', cleanupOld = true) {
+function swapInstalledBinary(newExePath, installedExe, installDir, baseName = 'Prismline', cleanupOld = true) {
   const oldExe = path.join(installDir, `${baseName}.old-${Date.now()}.exe`)
   let movedAside = false
   if (existsSync(installedExe)) {
@@ -95,8 +95,8 @@ export function syncDesktopReleaseAndShortcut() {
     return null
   }
 
-  const releaseExe = path.join(rootDir, 'src-tauri', 'target', 'release', 'sparklex.exe')
-  const releaseServiceExe = path.join(rootDir, 'src-tauri', 'target', 'release', 'sparklex-service.exe')
+  const releaseExe = path.join(rootDir, 'src-tauri', 'target', 'release', 'prismline.exe')
+  const releaseServiceExe = path.join(rootDir, 'src-tauri', 'target', 'release', 'prismline-service.exe')
   if (!existsSync(releaseExe)) {
     throw new Error(`[sync-desktop] release binary not found: ${releaseExe}`)
   }
@@ -106,7 +106,7 @@ export function syncDesktopReleaseAndShortcut() {
 
   const tauriConfPath = path.join(rootDir, 'src-tauri', 'tauri.conf.json')
   const tauriConf = JSON.parse(readFileSync(tauriConfPath, 'utf8'))
-  const productName = tauriConf.productName || 'SparkleX'
+  const productName = tauriConf.productName || 'Prismline'
   const version = tauriConf.version || '0.0.0'
   const commit = readGitShortCommit()
 
@@ -114,8 +114,8 @@ export function syncDesktopReleaseAndShortcut() {
   const installDir = path.join(localAppData, 'Programs', productName)
   const installedExe = path.join(installDir, `${productName}.exe`)
   const newExePath = path.join(installDir, `${productName}.new.exe`)
-  const installedServiceExe = path.join(installDir, 'sparklex-service.exe')
-  const newServiceExePath = path.join(installDir, 'sparklex-service.new.exe')
+  const installedServiceExe = path.join(installDir, 'prismline-service.exe')
+  const newServiceExePath = path.join(installDir, 'prismline-service.new.exe')
   const srcIconPath = path.join(rootDir, 'src-tauri', 'icons', 'icon.ico')
   const dstIconPath = path.join(installDir, 'icon.ico')
 
@@ -140,7 +140,7 @@ export function syncDesktopReleaseAndShortcut() {
 
   const oldMainExe = swapInstalledBinary(newExePath, installedExe, installDir, productName, false)
   try {
-    swapInstalledBinary(newServiceExePath, installedServiceExe, installDir, 'sparklex-service', true)
+    swapInstalledBinary(newServiceExePath, installedServiceExe, installDir, 'prismline-service', true)
   } catch (err) {
     // Cross-binary rollback so UI and helper service never end up mismatched.
     if (oldMainExe && existsSync(oldMainExe)) {

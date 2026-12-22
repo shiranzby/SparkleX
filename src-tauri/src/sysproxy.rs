@@ -157,7 +157,7 @@ fn remove_lease(base: &Path) {
     let p = lease_path(base);
     if p.is_file() {
         if let Err(e) = fs::remove_file(&p) {
-            eprintln!("[SparkleX][sysproxy] 移除系统代理租约文件失败 {}: {}", p.display(), e);
+            eprintln!("[Prismline][sysproxy] 移除系统代理租约文件失败 {}: {}", p.display(), e);
         }
     }
 }
@@ -269,7 +269,7 @@ pub fn reconcile_system_proxy_target_with_ops(
                 match prev_lease {
                     Some(prev) => {
                         if let Err(re) = save_lease(base, prev) {
-                            eprintln!("[SparkleX][sysproxy] 回滚系统代理租约失败: {}", re);
+                            eprintln!("[Prismline][sysproxy] 回滚系统代理租约失败: {}", re);
                         }
                     }
                     None => remove_lease(base),
@@ -355,7 +355,7 @@ pub fn reconcile_system_proxy_with_ops(
 }
 
 /// Applies or restores Windows System Proxy ONLY for the live user `app_data_dir()` when
-/// `SPARKLEX_DATA_DIR` is not set, preventing isolated dev/smoke runs from touching HKCU.
+/// `PRISMLINE_DATA_DIR` / `SPARKLEX_DATA_DIR` is not set, preventing isolated dev/smoke runs from touching HKCU.
 pub fn reconcile_system_proxy_if_live_app_dir(
     base: &Path,
     settings: &AppSettings,

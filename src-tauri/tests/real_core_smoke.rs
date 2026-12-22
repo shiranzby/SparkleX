@@ -1,15 +1,15 @@
 use chrono::Utc;
-use sparklex_lib::commands::{
+use prismline_lib::commands::{
     get_proxies_snapshot_in_dir, save_app_rule_in_dir, save_chain_in_dir, save_settings_in_dir,
     AppState,
 };
-use sparklex_lib::config_guard::safe_apply_runtime_config;
-use sparklex_lib::mihomo::{select_proxy_node, test_proxy_delay};
-use sparklex_lib::models::{
+use prismline_lib::config_guard::safe_apply_runtime_config;
+use prismline_lib::mihomo::{select_proxy_node, test_proxy_delay};
+use prismline_lib::models::{
     AppProxyRule, AppSettings, ChainedProxyRule, EngineMode, MatchKind, ProfileMeta, ProfileStore,
     RouteTarget,
 };
-use sparklex_lib::storage::{
+use prismline_lib::storage::{
     atomic_write_str, ensure_dirs, load_app_rules, load_chains, load_settings,
     runtime_config_path, safe_profile_yaml_path, save_profile_store, save_settings,
 };
@@ -217,8 +217,8 @@ async fn real_mihomo_binary_end_to_end_smoke_with_temp_data_dir() {
     save_app_rule_in_dir(&base, reject_rule, state).await.unwrap();
 
     // 1b. Verify Round 4 AppSplit (whitelist + allow_quic=false + bypass_tailscale=true + tun.include-process) & UserRuleOverride pass REAL `mihomo -t`
-    use sparklex_lib::commands::save_user_rules_in_dir;
-    use sparklex_lib::models::UserRuleOverride;
+    use prismline_lib::commands::save_user_rules_in_dir;
+    use prismline_lib::models::UserRuleOverride;
     let mut r4_settings = settings.clone();
     r4_settings.app_split_enabled = true;
     r4_settings.app_split_mode = "whitelist".into();
@@ -444,11 +444,11 @@ async fn real_mihomo_binary_end_to_end_smoke_with_temp_data_dir() {
 #[tokio::test]
 #[ignore]
 async fn live_isolated_probe_worker_and_telemetry_verification() {
-    use sparklex_lib::egress_probe::probe_exit_ip_rich_for_url;
-    use sparklex_lib::mihomo::fetch_connections_with_totals;
-    use sparklex_lib::net_monitor::{collect_physical_nic_counters, collect_system_connections_snapshot};
-    use sparklex_lib::probe_worker::ProbeMihomoWorker;
-    use sparklex_lib::yaml_engine::build_runtime_yaml;
+    use prismline_lib::egress_probe::probe_exit_ip_rich_for_url;
+    use prismline_lib::mihomo::fetch_connections_with_totals;
+    use prismline_lib::net_monitor::{collect_physical_nic_counters, collect_system_connections_snapshot};
+    use prismline_lib::probe_worker::ProbeMihomoWorker;
+    use prismline_lib::yaml_engine::build_runtime_yaml;
 
     let mihomo_bin = resolve_test_mihomo_bin();
 
@@ -539,7 +539,7 @@ async fn live_isolated_probe_worker_and_telemetry_verification() {
     }
 
     // 1b. R36: Chained-proxy (dialer-proxy) verification with active first-hop selection sync / auto-heal
-    let topo = sparklex_lib::probe_worker::extract_probe_topology_from_yaml(&raw_yaml);
+    let topo = prismline_lib::probe_worker::extract_probe_topology_from_yaml(&raw_yaml);
     if !topo.dialer_map.is_empty() {
         let mut pairs: Vec<(String, String)> = topo
             .dialer_map
@@ -713,12 +713,12 @@ async fn live_isolated_probe_worker_and_telemetry_verification() {
 #[tokio::test]
 #[ignore]
 async fn wave4_live_mux_overlay_and_gemini_smoke() {
-    use sparklex_lib::config_guard::validate_with_mihomo_binary_async;
-    use sparklex_lib::egress_probe::resolve_gemini_status_with_egress;
-    use sparklex_lib::models::{AiServiceCheck, LinkAggregationConfig, LinkAggregationLeg, OverlayMeshConfig};
-    use sparklex_lib::multipath_mux::MultipathMuxManager;
-    use sparklex_lib::overlay_mesh::OverlayMeshManager;
-    use sparklex_lib::yaml_engine::build_runtime_yaml_with_extensions;
+    use prismline_lib::config_guard::validate_with_mihomo_binary_async;
+    use prismline_lib::egress_probe::resolve_gemini_status_with_egress;
+    use prismline_lib::models::{AiServiceCheck, LinkAggregationConfig, LinkAggregationLeg, OverlayMeshConfig};
+    use prismline_lib::multipath_mux::MultipathMuxManager;
+    use prismline_lib::overlay_mesh::OverlayMeshManager;
+    use prismline_lib::yaml_engine::build_runtime_yaml_with_extensions;
     use std::collections::HashMap;
 
     let mihomo_bin = resolve_test_mihomo_bin();

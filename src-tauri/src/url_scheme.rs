@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use crate::service_ipc::has_reparse_point_in_ancestry;
 use crate::storage::{is_isolated_data_dir, is_live_app_dir, is_portable_mode};
 
-pub const SUPPORTED_SCHEMES: [&str; 2] = ["clash", "mihomo"];
+pub const SUPPORTED_SCHEMES: [&str; 3] = ["prismline", "clash", "mihomo"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UrlSchemeStatus {
+    pub prismline_registered: bool,
     pub clash_registered: bool,
     pub mihomo_registered: bool,
     pub registered_exe: Option<String>,
@@ -84,7 +85,7 @@ fn extract_command_executable(cmd: &str) -> Option<String> {
     }
 }
 
-fn command_belongs_to_sparklex(cmd: &str, current_exe: &str) -> bool {
+fn command_belongs_to_prismline(cmd: &str, current_exe: &str) -> bool {
     let Some(exe) = extract_command_executable(cmd) else {
         return false;
     };
@@ -97,7 +98,7 @@ fn command_belongs_to_sparklex(cmd: &str, current_exe: &str) -> bool {
     if !cur_norm.is_empty() && exe == cur_norm {
         return true;
     }
-    exe.rsplit('\\').next() == Some("sparklex.exe")
+    exe.rsplit('\\').next() == Some("prismline.exe")
 }
 
 pub fn get_url_scheme_status(base: &Path) -> UrlSchemeStatus {
@@ -108,15 +109,21 @@ pub fn get_url_scheme_status(base: &Path) -> UrlSchemeStatus {
             s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
         })
         .unwrap_or_default();
+    let prismline_cmd = read_scheme_command("prismline");
     let clash_cmd = read_scheme_command("clash");
     let mihomo_cmd = read_scheme_command("mihomo");
+    let prismline_registered = prismline_cmd
+        .as_deref()
+        .is_some_and(|c| command_belongs_to_prismline(c, &current_exe));
     let clash_registered = clash_cmd
         .as_deref()
-        .is_some_and(|c| command_belongs_to_sparklex(c, &current_exe));
+        .is_some_and(|c| command_belongs_to_prismline(c, &current_exe));
     let mihomo_registered = mihomo_cmd
         .as_deref()
-        .is_some_and(|c| command_belongs_to_sparklex(c, &current_exe));
-    let registered_exe = if clash_registered {
+        .is_some_and(|c| command_belongs_to_prismline(c, &current_exe));
+    let registered_exe = if prismline_registered {
+        prismline_cmd.and_then(|c| extract_command_executable(&c))
+    } else if clash_registered {
         clash_cmd.and_then(|c| extract_command_executable(&c))
     } else if mihomo_registered {
         mihomo_cmd.and_then(|c| extract_command_executable(&c))
@@ -128,6 +135,7 @@ pub fn get_url_scheme_status(base: &Path) -> UrlSchemeStatus {
         && is_live_app_dir(base);
 
     UrlSchemeStatus {
+        prismline_registered,
         clash_registered,
         mihomo_registered,
         registered_exe,
@@ -164,7 +172,7 @@ pub fn set_url_scheme_enabled(base: &Path, enabled: bool) -> Result<UrlSchemeSta
                     .create_subkey(&base_key_path)
                     .map_err(|e| format!("写入 {} 协议键失败: {}", scheme, e))?;
                 scheme_key
-                    .set_value("", &"URL:SparkleX Clash Protocol")
+                    .set_value("", &"URL:Prismline Proxy Protocol")
                     .map_err(|e| format!("写入 {} 描述失败: {}", scheme, e))?;
                 scheme_key
                     .set_value("URL Protocol", &"")
@@ -181,7 +189,7 @@ pub fn set_url_scheme_enabled(base: &Path, enabled: bool) -> Result<UrlSchemeSta
                 let Some(existing) = read_scheme_command(scheme) else {
                     continue;
                 };
-                if !command_belongs_to_sparklex(&existing, &clean_exe) {
+                if !command_belongs_to_prismline(&existing, &clean_exe) {
                     continue;
                 }
                 let base_key_path = format!(r"Software\Classes\{}", scheme);
@@ -200,24 +208,25 @@ mod tests {
 
     #[test]
     fn validates_exe_formats_command_and_refuses_isolated_dir() {
-        assert!(validate_handler_exe_path(Path::new("relative\\SparkleX.exe")).is_err());
-        assert!(validate_handler_exe_path(Path::new(r#"C:\bad"path\SparkleX.exe"#)).is_err());
-        assert!(validate_handler_exe_path(Path::new(r"C:\bad\SparkleX.bat")).is_err());
+        assert!(validate_handler_exe_path(Path::new("relative\\Prismline.exe")).is_err());
+        assert!(validate_handler_exe_path(Path::new(r#"C:\bad"path\Prismline.exe"#)).is_err());
+        assert!(validate_handler_exe_path(Path::new(r"C:\bad\Prismline.bat")).is_err());
 
-        let tmp = std::env::temp_dir().join(format!("sparklex-urlscheme-{}", Uuid::new_v4().simple()));
+        let tmp = std::env::temp_dir().join(format!("prismline-urlscheme-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&tmp).unwrap();
-        let fake_exe = tmp.join("SparkleX.exe");
+        let fake_exe = tmp.join("Prismline.exe");
         fs::write(&fake_exe, b"MZ").unwrap();
         let clean = validate_handler_exe_path(&fake_exe).unwrap();
         assert_eq!(
             format_scheme_open_command(&clean),
             format!("\"{}\" \"%1\"", clean)
         );
-        assert!(command_belongs_to_sparklex(&format_scheme_open_command(&clean), &clean));
-        assert!(!command_belongs_to_sparklex(r#""C:\Other\app.exe" "%1""#, &clean));
-        assert!(!command_belongs_to_sparklex(r#""C:\Other\my-sparklex.exe" "%1""#, &clean));
-        assert!(!command_belongs_to_sparklex(r#""C:\Other\SparkleX.exe.bak" "%1""#, &clean));
-        assert!(!command_belongs_to_sparklex(r#""C:\Other\viewer.exe" "C:\SparkleX.exe""#, &clean));
+        assert!(command_belongs_to_prismline(&format_scheme_open_command(&clean), &clean));
+        assert!(!command_belongs_to_prismline(r#""C:\Other\app.exe" "%1""#, &clean));
+        assert!(!command_belongs_to_prismline(r#""C:\Other\my-prismline.exe" "%1""#, &clean));
+        assert!(!command_belongs_to_prismline(r#""C:\Other\Prismline.exe.bak" "%1""#, &clean));
+        assert!(!command_belongs_to_prismline(r#""C:\Other\viewer.exe" "C:\Prismline.exe""#, &clean));
+        assert!(!command_belongs_to_prismline(r#""C:\Legacy\SparkleX.exe" "%1""#, &clean));
 
         // Isolation guard must always refuse registry writes for temp dirs
         assert!(set_url_scheme_enabled(&tmp, true).is_err());

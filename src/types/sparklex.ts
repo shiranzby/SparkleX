@@ -1628,6 +1628,7 @@ export interface DnsQueryResponse {
 }
 
 export interface UrlSchemeStatus {
+  prismlineRegistered?: boolean
   clashRegistered: boolean
   mihomoRegistered: boolean
   registeredExe: string | null

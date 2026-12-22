@@ -141,7 +141,7 @@ fn spawn_log_reader<R: Read + Send + 'static>(
                     push_log_to_buffer(&buf, line);
                 }
                 Err(e) => {
-                    push_log_to_buffer(&buf, format!("[SparkleX] 读取内核输出流失败: {}", e));
+                    push_log_to_buffer(&buf, format!("[Prismline] 读取内核输出流失败: {}", e));
                     break;
                 }
             }
@@ -185,25 +185,37 @@ impl MihomoManager {
             }
         }
         if let Some(pf) = std::env::var_os("ProgramFiles") {
-            let p = PathBuf::from(pf).join("SparkleX").join("bin").join("mihomo.exe");
+            let p = PathBuf::from(&pf).join("Prismline").join("bin").join("mihomo.exe");
             if p.is_file() {
                 return Some(p);
             }
+            let legacy = PathBuf::from(pf).join("SparkleX").join("bin").join("mihomo.exe");
+            if legacy.is_file() {
+                return Some(legacy);
+            }
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let p = PathBuf::from(local)
+            let p = PathBuf::from(&local)
                 .join("Programs")
-                .join("SparkleX")
+                .join("Prismline")
                 .join("bin")
                 .join("mihomo.exe");
             if p.is_file() {
                 return Some(p);
             }
+            let legacy = PathBuf::from(local)
+                .join("Programs")
+                .join("SparkleX")
+                .join("bin")
+                .join("mihomo.exe");
+            if legacy.is_file() {
+                return Some(legacy);
+            }
         }
         None
     }
 
-    /// Ensures `SparkleX/bin/mihomo.exe` is synced with the active configured or probed binary.
+    /// Ensures `Prismline/bin/mihomo.exe` is synced with the active configured or probed binary.
     /// Callers must ensure any running managed core holding `own_bin` is stopped beforehand.
     pub fn sync_managed_binary(base: &Path, configured: Option<&str>) -> Result<PathBuf, String> {
         let configured_trimmed = configured.map(str::trim).filter(|s| !s.is_empty());
@@ -309,7 +321,7 @@ impl MihomoManager {
                     Ok(None) => break,
                 }
             }
-            self.push_log("[SparkleX] 已停止托管 Mihomo 内核进程".to_string());
+            self.push_log("[Prismline] 已停止托管 Mihomo 内核进程".to_string());
         }
         if let Ok(mut ver) = self.version.lock() {
             *ver = None;
@@ -444,7 +456,7 @@ impl MihomoManager {
         }
         self.set_last_error(None);
         self.push_log(format!(
-            "[SparkleX] 正在启动 Mihomo (PID: {}, 代理端口: {}, 控制端口: {})",
+            "[Prismline] 正在启动 Mihomo (PID: {}, 代理端口: {}, 控制端口: {})",
             pid, settings.mixed_port, settings.controller_port
         ));
 
@@ -483,7 +495,7 @@ impl MihomoManager {
                     *ver = None;
                 }
                 self.set_last_error(Some(msg.clone()));
-                self.push_log(format!("[SparkleX] {}", msg));
+                self.push_log(format!("[Prismline] {}", msg));
                 return Err(msg);
             }
 
@@ -497,7 +509,7 @@ impl MihomoManager {
                 Err(e) => {
                     let _ = self.stop();
                     self.set_last_error(Some(e.clone()));
-                    self.push_log(format!("[SparkleX] {}", e));
+                    self.push_log(format!("[Prismline] {}", e));
                     return Err(e);
                 }
             };
@@ -521,7 +533,7 @@ impl MihomoManager {
                     }
                     self.set_last_error(None);
                     self.push_log(format!(
-                        "[SparkleX] Mihomo 控制器就绪 (版本: {}, 127.0.0.1:{})",
+                        "[Prismline] Mihomo 控制器就绪 (版本: {}, 127.0.0.1:{})",
                         parsed_ver.as_deref().unwrap_or("unknown"),
                         settings.controller_port
                     ));
@@ -553,7 +565,7 @@ impl MihomoManager {
                     )
                 };
                 self.set_last_error(Some(msg.clone()));
-                self.push_log(format!("[SparkleX] {}", msg));
+                self.push_log(format!("[Prismline] {}", msg));
                 return Err(msg);
             }
 
@@ -1943,7 +1955,7 @@ fn build_github_client(timeout_secs: u64, proxy_port: Option<u16>) -> Result<Cli
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .redirect(redirect_policy)
-        .user_agent("SparkleX-Updater/1.0");
+        .user_agent("Prismline-Updater/1.0");
     if let Some(port) = proxy_port {
         if port < 1024 {
             return Err("更新代理端口无效（需 >= 1024）".to_string());
@@ -2322,7 +2334,7 @@ pub async fn check_latest_app_release(
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|_| "检查 SparkleX 应用更新失败".to_string())?;
+        .map_err(|_| "检查 Prismline 应用更新失败".to_string())?;
     if !resp.status().is_success() {
         return Err(format!("GitHub Releases API 返回状态 {}", resp.status()));
     }
@@ -2385,7 +2397,7 @@ pub async fn check_latest_mihomo_release(
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(redirect_policy)
-        .user_agent("SparkleX");
+        .user_agent("Prismline");
     if let Some(port) = proxy_port {
         if port < 1024 {
             return Err("版本检查代理端口无效（需位于 1024 - 65535）".to_string());

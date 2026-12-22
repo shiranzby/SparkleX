@@ -293,7 +293,7 @@ impl HotkeyManager {
             let stop_for_thread = Arc::clone(&stop_flag);
             let (ready_tx, ready_rx) = std::sync::mpsc::channel::<(u32, bool)>();
             let join = std::thread::Builder::new()
-                .name("sparklex-hotkeys".to_string())
+                .name("prismline-hotkeys".to_string())
                 .spawn(move || unsafe {
                     use tauri::{Emitter, Manager};
                     use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -346,7 +346,7 @@ impl HotkeyManager {
                     let all_ok = failed_labels.is_empty();
                     if !all_ok && !stop_for_thread.load(Ordering::Acquire) {
                         let _ = app_handle.emit(
-                            "sparklex://tray-error",
+                            "prismline://tray-error",
                             format!("全局快捷键注册失败（可能被其他程序占用）：{}", failed_labels.join(", ")),
                         );
                     }
@@ -401,10 +401,10 @@ impl HotkeyManager {
                                             .await
                                             {
                                                 crate::startup::append_startup_log(&base_cl, &format!("hotkey sysproxy failed: {}", err));
-                                                let _ = handle.emit("sparklex://tray-error", err);
+                                                let _ = handle.emit("prismline://tray-error", err);
                                             }
                                             crate::tray::refresh_tray(&handle);
-                                            let _ = handle.emit("sparklex://state-changed", "hotkey-sysproxy");
+                                            let _ = handle.emit("prismline://state-changed", "hotkey-sysproxy");
                                         });
                                     }
                                     HotkeyAction::ToggleTun => {
@@ -420,10 +420,10 @@ impl HotkeyManager {
                                             .await
                                             {
                                                 crate::startup::append_startup_log(&base_cl, &format!("hotkey tun failed: {}", err));
-                                                let _ = handle.emit("sparklex://tray-error", err);
+                                                let _ = handle.emit("prismline://tray-error", err);
                                             }
                                             crate::tray::refresh_tray(&handle);
-                                            let _ = handle.emit("sparklex://state-changed", "hotkey-tun");
+                                            let _ = handle.emit("prismline://state-changed", "hotkey-tun");
                                         });
                                     }
                                     HotkeyAction::CycleProxyMode => {
@@ -444,10 +444,10 @@ impl HotkeyManager {
                                             .await
                                             {
                                                 crate::startup::append_startup_log(&base_cl, &format!("hotkey mode failed: {}", err));
-                                                let _ = handle.emit("sparklex://tray-error", err);
+                                                let _ = handle.emit("prismline://tray-error", err);
                                             }
                                             crate::tray::refresh_tray(&handle);
-                                            let _ = handle.emit("sparklex://state-changed", "hotkey-mode");
+                                            let _ = handle.emit("prismline://state-changed", "hotkey-mode");
                                         });
                                     }
                                 }

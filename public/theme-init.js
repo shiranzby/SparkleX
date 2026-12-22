@@ -1,6 +1,7 @@
 (() => {
   try {
-    const storedTheme = localStorage.getItem('sparklex-theme')
+    const storedTheme =
+      localStorage.getItem('prismline-theme') ?? localStorage.getItem('sparklex-theme')
     const mode =
       storedTheme === 'light' || storedTheme === 'dark'
         ? storedTheme

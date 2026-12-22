@@ -22,7 +22,7 @@ export interface WorkspacePresetPatch {
 }
 
 export interface WorkspacePresetExport {
-  schema: 'sparklex-workspace-preset'
+  schema: 'prismline-workspace-preset'
   version: 1
   theme?: 'light' | 'dark'
   preset: WorkspacePresetPatch
@@ -134,7 +134,7 @@ export function exportWorkspacePresetJson(
   theme: 'light' | 'dark'
 ): string {
   const payload: WorkspacePresetExport = {
-    schema: 'sparklex-workspace-preset',
+    schema: 'prismline-workspace-preset',
     version: 1,
     theme,
     preset: {
@@ -175,8 +175,12 @@ export function parseWorkspacePresetJson(rawJson: string): WorkspacePresetExport
     throw new Error('预设根节点必须为 JSON 对象')
   }
   const obj = parsed as Record<string, unknown>
-  if (obj.schema !== 'sparklex-workspace-preset' || obj.version !== 1) {
-    throw new Error('不支持的预设 schema 或版本（需要 sparklex-workspace-preset v1）')
+  if (
+    (obj.schema !== 'prismline-workspace-preset' &&
+      obj.schema !== 'sparklex-workspace-preset') ||
+    obj.version !== 1
+  ) {
+    throw new Error('不支持的预设 schema 或版本（需要 prismline-workspace-preset v1，兼容 sparklex-workspace-preset）')
   }
   for (const key of Object.keys(obj)) {
     if (!['schema', 'version', 'theme', 'preset'].includes(key)) {
@@ -280,5 +284,5 @@ export function parseWorkspacePresetJson(rawJson: string): WorkspacePresetExport
     }
     theme = obj.theme
   }
-  return { schema: 'sparklex-workspace-preset', version: 1, theme, preset }
+  return { schema: 'prismline-workspace-preset', version: 1, theme, preset }
 }

@@ -63,9 +63,9 @@ fn build_isolated_family_name(
     let slug = sanitize_family_slug(stem);
     let lower_stem = stem.to_ascii_lowercase();
     let base = if lower_stem.contains("pingfang") || stem.contains("苹方") {
-        format!("SparkleX-PingFang-{}-w{}", slug, weight)
+        format!("Prismline-PingFang-{}-w{}", slug, weight)
     } else {
-        format!("SparkleX-Custom-{}-w{}", slug, weight)
+        format!("Prismline-Custom-{}-w{}", slug, weight)
     };
     if existing.iter().any(|f| f.family_name == base) {
         format!("{}-{}", base, &id[..6.min(id.len())])

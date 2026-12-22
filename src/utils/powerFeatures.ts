@@ -140,7 +140,8 @@ export function safeCompileRegex(
   }
 }
 
-export const NODE_TAG_RULES_KEY = 'sparklex-node-tag-rules'
+export const NODE_TAG_RULES_KEY = 'prismline-node-tag-rules'
+const LEGACY_NODE_TAG_RULES_KEY = 'sparklex-node-tag-rules'
 export const MAX_NODE_TAG_RULES = 16
 export const MAX_NODE_TAG_LABEL = 24
 export const MAX_NODE_TAG_PATTERN = 64
@@ -154,7 +155,8 @@ export interface NodeTagRule {
 export function loadNodeTagRules(): NodeTagRule[] {
   try {
     if (typeof localStorage === 'undefined') return []
-    const raw = localStorage.getItem(NODE_TAG_RULES_KEY)
+    const raw =
+      localStorage.getItem(NODE_TAG_RULES_KEY) ?? localStorage.getItem(LEGACY_NODE_TAG_RULES_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []

@@ -773,9 +773,16 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
             _ => {}
         }
     }
-    files.sort();
-    files.reverse();
+    files.sort_by(|a, b| backup_sort_key(b).cmp(&backup_sort_key(a)));
     files
+}
+
+fn backup_sort_key(name: &str) -> (&str, &str) {
+    let ts_part = name
+        .split_once("-backup-")
+        .map(|(_, rest)| rest.strip_suffix(".json").unwrap_or(rest))
+        .unwrap_or(name);
+    (ts_part, name)
 }
 
 async fn ensure_remote_dir(client: &Client, cfg: &WebDavConfig, dir_url: &Url) -> Result<(), String> {
@@ -802,7 +809,7 @@ pub async fn webdav_upload_backup(
 ) -> Result<String, String> {
     let dir_url = normalize_webdav_dir_url(cfg, allow_loopback_http)?;
     let body = build_backup_bundle(base, false)?;
-    let filename = format!("sparklex-backup-{}.json", Utc::now().format("%Y%m%d-%H%M%S"));
+    let filename = format!("prismline-backup-{}.json", Utc::now().format("%Y%m%d-%H%M%S"));
     let mut target = dir_url.clone();
     target.set_path(&format!("{}{}", dir_url.path(), filename));
 
@@ -930,6 +937,7 @@ mod tests {
         assert!(normalize_webdav_dir_url(&cfg, false).is_err());
         assert!(normalize_webdav_dir_url(&cfg, true).is_ok());
 
+        assert!(validate_backup_filename("prismline-backup-20261222.json").is_ok());
         assert!(validate_backup_filename("sparklex-backup-20261219.json").is_ok());
         assert!(validate_backup_filename("../evil.json").is_err());
         assert!(validate_backup_filename("notes.txt").is_err());
@@ -951,6 +959,13 @@ mod tests {
             </D:propstat>
           </D:response>
           <D:response>
+            <D:href>/dav/Prismline/prismline-backup-20261222-120000.json</D:href>
+            <D:propstat>
+              <D:prop><D:displayname>ok</D:displayname></D:prop>
+              <D:status>HTTP/1.1 200 OK</D:status>
+            </D:propstat>
+          </D:response>
+          <D:response>
             <D:href>/dav/SparkleX/failed-only.json</D:href>
             <D:propstat>
               <D:prop><D:missing/></D:prop>
@@ -967,7 +982,10 @@ mod tests {
         </D:multistatus>"#;
         assert_eq!(
             parse_propfind_json_files(xml),
-            vec!["sparklex-backup-20261219-010000.json".to_string()]
+            vec![
+                "prismline-backup-20261222-120000.json".to_string(),
+                "sparklex-backup-20261219-010000.json".to_string()
+            ]
         );
     }
 

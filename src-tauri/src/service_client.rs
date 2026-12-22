@@ -120,13 +120,13 @@ pub async fn get_service_status(base: &Path) -> ServiceStatusSnapshot {
     }
 
     let message = if !installed {
-        "尚未安装 SparkleXService（可选；默认零权限 RuleInject 无需服务）".to_string()
+        "尚未安装 PrismlineService（可选；默认零权限 RuleInject 无需服务）".to_string()
     } else if running && pipe_reachable {
-        "SparkleXService 运行中且 Named Pipe 鉴权连通".to_string()
+        "PrismlineService 运行中且 Named Pipe 鉴权连通".to_string()
     } else if running {
-        "SparkleXService 运行中（受限管理管道仅限管理员/SYSTEM 会话鉴权）".to_string()
+        "PrismlineService 运行中（受限管理管道仅限管理员/SYSTEM 会话鉴权）".to_string()
     } else {
-        "SparkleXService 已安装但当前未运行".to_string()
+        "PrismlineService 已安装但当前未运行".to_string()
     };
 
     ServiceStatusSnapshot {
@@ -142,8 +142,8 @@ pub async fn get_service_status(base: &Path) -> ServiceStatusSnapshot {
 
 /// Installs or uninstalls the optional Windows service ONLY when running against the live app dir
 /// and ONLY upon explicit user button click (triggers standard Windows UAC prompt).
-/// Uses direct `ShellExecuteExW` invoking `sparklex-service.exe --install-service|--uninstall-service`
-/// (which calls Win32 SCM APIs directly and stages the binary under `%ProgramData%\SparkleXService`
+/// Uses direct `ShellExecuteExW` invoking `prismline-service.exe --install-service|--uninstall-service`
+/// (which calls Win32 SCM APIs directly and stages the binary under `%ProgramData%\PrismlineService`
 /// with a SYSTEM+Administrators DACL). Zero PowerShell / `sc.exe` command construction.
 pub fn install_or_uninstall_service_if_live_app_dir(base: &Path, install: bool) -> Result<(), String> {
     if crate::storage::is_isolated_data_dir(base) || !crate::storage::is_live_app_dir(base) {
@@ -160,9 +160,9 @@ pub fn install_or_uninstall_service_if_live_app_dir(base: &Path, install: bool) 
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .ok_or_else(|| "无法定位 SparkleX 安装目录".to_string())?;
-        let candidate_app = exe_dir.join("sparklex-service.exe");
-        let candidate_staged = service_program_data_dir().join("sparklex-service.exe");
+            .ok_or_else(|| "无法定位 Prismline 安装目录".to_string())?;
+        let candidate_app = exe_dir.join("prismline-service.exe");
+        let candidate_staged = service_program_data_dir().join("prismline-service.exe");
         let svc_bin = if install {
             if has_reparse_point_in_ancestry(&candidate_app) {
                 return Err("拒绝执行包含符号链接或重解析点的服务可执行文件".to_string());

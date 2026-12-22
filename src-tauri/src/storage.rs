@@ -20,18 +20,23 @@ fn current_exe_dir() -> Option<PathBuf> {
 }
 
 fn env_data_dir_override() -> Option<PathBuf> {
-    std::env::var("SPARKLEX_DATA_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
+    for key in ["PRISMLINE_DATA_DIR", "SPARKLEX_DATA_DIR"] {
+        if let Some(val) = std::env::var(key)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(PathBuf::from(val));
+        }
+    }
+    None
 }
 
-/// Resolves SparkleX data directory and whether Portable Mode is active.
+/// Resolves Prismline data directory and whether Portable Mode is active.
 /// Priority:
-/// 1. Non-empty `SPARKLEX_DATA_DIR` env override -> `(path, false)`
+/// 1. Non-empty `PRISMLINE_DATA_DIR` (or transitional `SPARKLEX_DATA_DIR`) env override -> `(path, false)`
 /// 2. `<exe_dir>/data` when `portable.flag` file or `data/` directory exists (no reparse points) -> `(data_dir, true)`
-/// 3. `%LOCALAPPDATA%\SparkleX` -> `$HOME/.sparklex` -> `<temp>/SparkleX` -> `(path, false)`
+/// 3. `%LOCALAPPDATA%\Prismline` -> `$HOME/.prismline` -> `<temp>/Prismline` -> `(path, false)`
 pub fn resolve_data_dir_with(
     env_override: Option<PathBuf>,
     exe_dir: Option<&Path>,
@@ -55,12 +60,277 @@ pub fn resolve_data_dir_with(
         }
     }
     if let Some(local) = local_app_data {
-        return (local.join("SparkleX"), false);
+        return (local.join("Prismline"), false);
     }
     if let Some(home) = home_dir {
-        return (home.join(".sparklex"), false);
+        return (home.join(".prismline"), false);
     }
-    (std::env::temp_dir().join("SparkleX"), false)
+    (std::env::temp_dir().join("Prismline"), false)
+}
+
+/// Returns the legacy SparkleX data directory (`%LOCALAPPDATA%\SparkleX` or `$HOME/.sparklex`)
+/// used strictly as a read-only source for one-time non-destructive migration.
+pub fn legacy_sparklex_data_dir_with(
+    local_app_data: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(local) = local_app_data {
+        return Some(local.join("SparkleX"));
+    }
+    home_dir.map(|home| home.join(".sparklex"))
+}
+
+const LEGACY_MIGRATION_MARKER: &str = ".migrated-from-sparklex";
+const LEGACY_SKIP_TOP_LEVEL: [&str; 6] = [
+    "instance.lock",
+    "webview2",
+    "cache",
+    "logs",
+    "system-proxy-lease.json",
+    "work",
+];
+
+fn copy_file_atomic(src: &Path, dst: &Path) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("创建迁移目录失败 {}: {}", parent.display(), e))?;
+    }
+    let file_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("data");
+    let tmp_name = format!(".{}.tmp.{}", file_name, Uuid::new_v4().simple());
+    let tmp = match dst.parent() {
+        Some(parent) => parent.join(tmp_name),
+        None => PathBuf::from(tmp_name),
+    };
+
+    {
+        let mut src_f = fs::File::open(src)
+            .map_err(|e| format!("打开旧数据文件失败 {}: {}", src.display(), e))?;
+        let mut tmp_f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("创建迁移临时文件失败 {}: {}", tmp.display(), e))?;
+        if let Err(e) = std::io::copy(&mut src_f, &mut tmp_f).and_then(|_| tmp_f.sync_all()) {
+            drop(tmp_f);
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "复制迁移文件失败 {} -> {}: {}",
+                src.display(),
+                dst.display(),
+                e
+            ));
+        }
+    }
+
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match fs::rename(&tmp, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let retryable = matches!(
+                    e.kind(),
+                    ErrorKind::PermissionDenied | ErrorKind::WouldBlock
+                );
+                last_err = Some(e);
+                if retryable && attempt < 3 {
+                    std::thread::sleep(Duration::from_millis(15));
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&tmp);
+    Err(format!(
+        "原子替换迁移文件失败 {} -> {}: {}",
+        src.display(),
+        dst.display(),
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "未知错误".to_string())
+    ))
+}
+
+fn copy_dir_recursive_regular_only(
+    src: &Path,
+    dst: &Path,
+    top_level: bool,
+    defer_sentinels: bool,
+) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("创建迁移目录失败 {}: {}", dst.display(), e))?;
+    let entries =
+        fs::read_dir(src).map_err(|e| format!("读取旧数据目录失败 {}: {}", src.display(), e))?;
+    for entry_res in entries {
+        let entry = entry_res.map_err(|e| format!("遍历旧数据目录失败: {}", e))?;
+        let name = entry.file_name();
+        if top_level {
+            let name_low = name.to_string_lossy().to_ascii_lowercase();
+            if LEGACY_SKIP_TOP_LEVEL.iter().any(|s| *s == name_low) {
+                continue;
+            }
+            if defer_sentinels && (name_low == "settings.json" || name_low == "profiles.json") {
+                continue;
+            }
+        }
+        let src_path = entry.path();
+        if crate::service_ipc::has_reparse_point_in_ancestry(&src_path) {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(&src_path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            continue;
+        }
+        let dst_path = dst.join(&name);
+        if ft.is_dir() {
+            copy_dir_recursive_regular_only(&src_path, &dst_path, false, false)?;
+        } else if ft.is_file() && !dst_path.exists() {
+            copy_file_atomic(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn upgrade_migrated_settings_in_dir(dir: &Path) -> Result<(), String> {
+    let settings_path = dir.join("settings.json");
+    if !settings_path.is_file() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(&settings_path)
+        .map_err(|e| format!("读取迁移后设置文件失败 {}: {}", settings_path.display(), e))?;
+    if let Ok(mut settings) = serde_json::from_str::<AppSettings>(&raw) {
+        if settings.brand_name == "SparkleX" {
+            settings.brand_name = "Prismline".to_string();
+            write_json(&settings_path, &settings)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_sentinel_file_if_present(
+    legacy_dir: &Path,
+    target_dir: &Path,
+    file_name: &str,
+) -> Result<(), String> {
+    let src_path = legacy_dir.join(file_name);
+    if !src_path.exists() || crate::service_ipc::has_reparse_point_in_ancestry(&src_path) {
+        return Ok(());
+    }
+    let Ok(meta) = fs::symlink_metadata(&src_path) else {
+        return Ok(());
+    };
+    let ft = meta.file_type();
+    if ft.is_symlink() || !ft.is_file() {
+        return Ok(());
+    }
+    let dst_path = target_dir.join(file_name);
+    if !dst_path.exists() {
+        copy_file_atomic(&src_path, &dst_path)?;
+    }
+    Ok(())
+}
+
+/// Performs a one-time, non-destructive copy from a legacy `SparkleX` data directory into
+/// `target_dir` when `target_dir` has not yet been initialized. Never modifies or deletes
+/// anything inside `legacy_dir`. Returns `Ok(true)` if migration ran, `Ok(false)` if skipped.
+pub fn maybe_migrate_from_legacy_sparklex_dir(
+    target_dir: &Path,
+    legacy_dir: &Path,
+) -> Result<bool, String> {
+    if normalized_dir_key(target_dir) == normalized_dir_key(legacy_dir) {
+        return Ok(false);
+    }
+    if !legacy_dir.exists() || !legacy_dir.is_dir() {
+        return Ok(false);
+    }
+    if crate::service_ipc::has_reparse_point_in_ancestry(legacy_dir) {
+        return Err("拒绝从包含符号链接或重解析点的旧 SparkleX 目录迁移".to_string());
+    }
+    if target_dir.exists() && crate::service_ipc::has_reparse_point_in_ancestry(target_dir) {
+        return Err("拒绝迁移至包含符号链接或重解析点的 Prismline 目录".to_string());
+    }
+    if target_dir.join(LEGACY_MIGRATION_MARKER).exists()
+        || target_dir.join("settings.json").exists()
+        || target_dir.join("profiles.json").exists()
+    {
+        return Ok(false);
+    }
+    // Check parent ancestry of target_dir before creating it
+    if let Some(parent) = target_dir.parent() {
+        if parent.exists() && crate::service_ipc::has_reparse_point_in_ancestry(parent) {
+            return Err("拒绝迁移至包含符号链接或重解析点的父目录".to_string());
+        }
+    }
+
+    let marker_body = format!(
+        "migrated_at={}\nsource={}\n",
+        Utc::now().to_rfc3339(),
+        legacy_dir.display()
+    );
+
+    if !target_dir.exists() {
+        if let Some(parent) = target_dir.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("创建迁移父目录失败 {}: {}", parent.display(), e))?;
+            let target_name = target_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("Prismline");
+            let staging = parent.join(format!(".{}.migrating-{}", target_name, Uuid::new_v4().simple()));
+            let stage_result = (|| -> Result<(), String> {
+                copy_dir_recursive_regular_only(legacy_dir, &staging, true, false)?;
+                upgrade_migrated_settings_in_dir(&staging)?;
+                atomic_write_str(&staging.join(LEGACY_MIGRATION_MARKER), &marker_body)?;
+                Ok(())
+            })();
+            if let Err(e) = stage_result {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(e);
+            }
+            if let Err(e) = fs::rename(&staging, target_dir) {
+                let _ = fs::remove_dir_all(&staging);
+                if target_dir.join(LEGACY_MIGRATION_MARKER).exists() {
+                    return Ok(false);
+                }
+                return Err(format!(
+                    "原子提交迁移目录失败 {} -> {}: {}",
+                    staging.display(),
+                    target_dir.display(),
+                    e
+                ));
+            }
+            return Ok(true);
+        }
+    }
+
+    copy_dir_recursive_regular_only(legacy_dir, target_dir, true, true)?;
+    copy_sentinel_file_if_present(legacy_dir, target_dir, "profiles.json")?;
+    copy_sentinel_file_if_present(legacy_dir, target_dir, "settings.json")?;
+    upgrade_migrated_settings_in_dir(target_dir)?;
+    atomic_write_str(&target_dir.join(LEGACY_MIGRATION_MARKER), &marker_body)?;
+    Ok(true)
+}
+
+pub fn migrate_legacy_data_dir_if_needed(base: &Path) -> Result<bool, String> {
+    if is_isolated_data_dir(base) || is_portable_mode() {
+        return Ok(false);
+    }
+    let Some(legacy) = legacy_sparklex_data_dir_with(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    ) else {
+        return Ok(false);
+    };
+    maybe_migrate_from_legacy_sparklex_dir(base, &legacy)
 }
 
 pub fn default_app_data_dir() -> PathBuf {
@@ -271,7 +541,7 @@ pub fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
             Ok(val) => val,
             Err(e) => {
                 eprintln!(
-                    "[SparkleX] JSON 解析失败 ({}): {}，已备份原文件并回退默认值",
+                    "[Prismline] JSON 解析失败 ({}): {}，已备份原文件并回退默认值",
                     path.display(),
                     e
                 );
@@ -281,7 +551,7 @@ pub fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
         },
         Err(e) if e.kind() == ErrorKind::NotFound => T::default(),
         Err(e) => {
-            eprintln!("[SparkleX] 读取 JSON 文件失败 ({}): {}", path.display(), e);
+            eprintln!("[Prismline] 读取 JSON 文件失败 ({}): {}", path.display(), e);
             T::default()
         }
     }
@@ -551,7 +821,7 @@ mod tests {
 
     #[test]
     fn resolve_data_dir_priority_and_portable_mode() {
-        let tmp = std::env::temp_dir().join(format!("sparklex-portable-{}", Uuid::new_v4().simple()));
+        let tmp = std::env::temp_dir().join(format!("prismline-portable-{}", Uuid::new_v4().simple()));
         let exe_dir = tmp.join("app");
         let local_app = tmp.join("local");
         let home_dir = tmp.join("home");
@@ -559,7 +829,7 @@ mod tests {
         fs::create_dir_all(&exe_dir).unwrap();
 
         let (p1, portable1) = resolve_data_dir_with(None, Some(&exe_dir), Some(local_app.clone()), Some(home_dir.clone()));
-        assert_eq!(p1, local_app.join("SparkleX"));
+        assert_eq!(p1, local_app.join("Prismline"));
         assert!(!portable1);
 
         fs::write(exe_dir.join("portable.flag"), b"").unwrap();
@@ -580,8 +850,95 @@ mod tests {
         let plain_exe = tmp.join("plain");
         fs::create_dir_all(&plain_exe).unwrap();
         let (p5, portable5) = resolve_data_dir_with(None, Some(&plain_exe), None, Some(home_dir.clone()));
-        assert_eq!(p5, home_dir.join(".sparklex"));
+        assert_eq!(p5, home_dir.join(".prismline"));
         assert!(!portable5);
+
+        assert_eq!(
+            legacy_sparklex_data_dir_with(Some(local_app.clone()), Some(home_dir.clone())),
+            Some(local_app.join("SparkleX"))
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn migrates_legacy_sparklex_dir_non_destructively_and_respects_isolation() {
+        let tmp = std::env::temp_dir().join(format!("prismline-migrate-{}", Uuid::new_v4().simple()));
+        let legacy = tmp.join("SparkleX");
+        let target = tmp.join("Prismline");
+        fs::create_dir_all(legacy.join("profiles")).unwrap();
+        fs::create_dir_all(legacy.join("logs")).unwrap();
+        fs::create_dir_all(legacy.join("cache")).unwrap();
+        fs::create_dir_all(legacy.join("work")).unwrap();
+        fs::write(legacy.join("instance.lock"), b"lock").unwrap();
+        fs::write(legacy.join("system-proxy-lease.json"), b"{}").unwrap();
+        fs::write(legacy.join("logs").join("startup.log"), b"old log").unwrap();
+        fs::write(legacy.join("profiles").join("p1.yaml"), b"mixed-port: 17890\n").unwrap();
+        fs::write(legacy.join("profiles.json"), b"{\"activeId\":\"p1\",\"items\":[]}").unwrap();
+
+        let mut s = AppSettings::default();
+        s.brand_name = "SparkleX".to_string();
+        s.webdav.backup_path = "SparkleX".to_string();
+        save_settings(&legacy, &s).unwrap();
+
+        let migrated = maybe_migrate_from_legacy_sparklex_dir(&target, &legacy).unwrap();
+        assert!(migrated);
+        assert!(target.join(".migrated-from-sparklex").is_file());
+        assert!(target.join("profiles").join("p1.yaml").is_file());
+        assert!(target.join("profiles.json").is_file());
+        assert!(!target.join("instance.lock").exists());
+        assert!(!target.join("system-proxy-lease.json").exists());
+        assert!(!target.join("logs").exists());
+        assert!(!target.join("cache").exists());
+        assert!(!target.join("work").exists());
+        // No staging directories left behind after atomic rename
+        let leftovers: Vec<_> = fs::read_dir(&tmp)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".migrating-"))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // Legacy directory stays completely intact and untouched
+        assert!(legacy.join("settings.json").is_file());
+        assert!(legacy.join("instance.lock").is_file());
+        assert_eq!(load_settings(&legacy).brand_name, "SparkleX");
+
+        // Default brand_name upgraded to Prismline while WebDAV backup_path stays compatible
+        let migrated_s = load_settings(&target);
+        assert_eq!(migrated_s.brand_name, "Prismline");
+        assert_eq!(migrated_s.webdav.backup_path, "SparkleX");
+
+        // Idempotent: second run returns Ok(false)
+        assert!(!maybe_migrate_from_legacy_sparklex_dir(&target, &legacy).unwrap());
+
+        // Pre-created empty target directory migrates cleanly with deferred sentinels
+        let target_precreated = tmp.join("Prismline-precreated");
+        fs::create_dir_all(&target_precreated).unwrap();
+        assert!(maybe_migrate_from_legacy_sparklex_dir(&target_precreated, &legacy).unwrap());
+        assert!(target_precreated.join(".migrated-from-sparklex").is_file());
+        assert!(target_precreated.join("profiles.json").is_file());
+        assert!(target_precreated.join("profiles").join("p1.yaml").is_file());
+        assert_eq!(load_settings(&target_precreated).brand_name, "Prismline");
+
+        // Partial interrupted retry (non-sentinel copied, sentinels/marker missing) completes
+        let target_partial = tmp.join("Prismline-partial");
+        fs::create_dir_all(target_partial.join("profiles")).unwrap();
+        fs::write(target_partial.join("profiles").join("p1.yaml"), b"mixed-port: 17890\n").unwrap();
+        assert!(maybe_migrate_from_legacy_sparklex_dir(&target_partial, &legacy).unwrap());
+        assert!(target_partial.join(".migrated-from-sparklex").is_file());
+        assert!(target_partial.join("profiles.json").is_file());
+        assert_eq!(load_settings(&target_partial).brand_name, "Prismline");
+
+        // Custom brand_name preserved
+        let target_custom = tmp.join("Prismline-custom");
+        s.brand_name = "MyCustomProxy".to_string();
+        save_settings(&legacy, &s).unwrap();
+        assert!(maybe_migrate_from_legacy_sparklex_dir(&target_custom, &legacy).unwrap());
+        assert_eq!(load_settings(&target_custom).brand_name, "MyCustomProxy");
+
+        // Same directory is a no-op
+        assert!(!maybe_migrate_from_legacy_sparklex_dir(&legacy, &legacy).unwrap());
 
         let _ = fs::remove_dir_all(&tmp);
     }

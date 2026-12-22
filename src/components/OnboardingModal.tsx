@@ -32,7 +32,7 @@ export function OnboardingModal({
     <Modal
       open={open}
       onClose={onClose}
-      title="欢迎使用 SparkleX"
+      title="欢迎使用 Prismline"
       subtitle="3 步完成首次初始化，默认端口隔离，可与现有代理客户端安全共存。"
       widthClass="max-w-xl"
       footer={

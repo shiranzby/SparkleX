@@ -178,7 +178,7 @@ pub fn generate_pac_script(
     );
 
     format!(
-        r#"// SparkleX Auto-Generated PAC Script
+        r#"// Prismline Auto-Generated PAC Script
 function FindProxyForURL(url, host) {{
   var h = (host || "").toLowerCase();
   if (h.length >= 2 && h.charAt(0) === "[" && h.charAt(h.length - 1) === "]") {{

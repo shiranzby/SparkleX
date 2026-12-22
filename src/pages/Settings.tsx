@@ -98,7 +98,7 @@ const FONT_WEIGHT_PRESETS = [
 ]
 
 const ACCENT_PRESETS = [
-  { color: '#006FEE', label: 'Sparkle 蓝' },
+  { color: '#006FEE', label: '棱镜蓝' },
   { color: '#0284C7', label: '晴空蓝' },
   { color: '#7828C8', label: '紫罗兰' },
   { color: '#17C964', label: '翠绿' },
@@ -211,7 +211,7 @@ export function parseCustomNameservers(raw: string): {
 }
 
 const HOTKEY_FIELDS: Array<{ key: keyof HotkeyConfig; label: string; hint: string }> = [
-  { key: 'toggleWindow', label: '显隐主窗口', hint: '显示或隐藏 SparkleX 主窗口' },
+  { key: 'toggleWindow', label: '显隐主窗口', hint: '显示或隐藏 Prismline 主窗口' },
   { key: 'cycleSysproxy', label: '切换系统代理模式', hint: '在关闭 / 手动 / PAC 间循环切换' },
   { key: 'toggleTun', label: '切换 TUN 开关', hint: '快速开启或关闭按需 TUN 模式' },
   { key: 'cycleProxyMode', label: '切换代理模式', hint: '在规则 / 全局 / 直连间循环切换' }
@@ -394,7 +394,7 @@ export function SettingsPage() {
   const [webdavUrlDraft, setWebdavUrlDraft] = useState(
     settings?.webdav?.url || 'https://dav.jianguoyun.com/dav/'
   )
-  const [webdavDirDraft, setWebdavDirDraft] = useState(settings?.webdav?.backupPath || 'SparkleX')
+  const [webdavDirDraft, setWebdavDirDraft] = useState(settings?.webdav?.backupPath || 'Prismline')
   const [webdavUserDraft, setWebdavUserDraft] = useState(settings?.webdav?.username || '')
   const [webdavPassDraft, setWebdavPassDraft] = useState(settings?.webdav?.password || '')
   const [webdavBackups, setWebdavBackups] = useState<string[]>([])
@@ -517,7 +517,7 @@ export function SettingsPage() {
       setWebdavUrlDraft(settings.webdav?.url || 'https://dav.jianguoyun.com/dav/')
     }
     if (focusedFieldRef.current !== 'webdavDir') {
-      setWebdavDirDraft(settings.webdav?.backupPath || 'SparkleX')
+      setWebdavDirDraft(settings.webdav?.backupPath || 'Prismline')
     }
     if (focusedFieldRef.current !== 'webdavUser') {
       setWebdavUserDraft(settings.webdav?.username || '')
@@ -746,7 +746,7 @@ export function SettingsPage() {
     try {
       const next = await api.setUrlSchemeEnabled(enabled)
       if (mountedRef.current) setUrlSchemeStatus(next)
-      notify('ok', enabled ? '已注册 HKCU clash:// 与 mihomo:// 协议关联' : '已解除 clash:// 与 mihomo:// 协议关联')
+      notify('ok', enabled ? '已注册 HKCU prismline://、clash:// 与 mihomo:// 协议关联' : '已解除 prismline://、clash:// 与 mihomo:// 协议关联')
     } catch (e) {
       if (mountedRef.current) setUrlSchemeErr(String(e))
     } finally {
@@ -768,15 +768,15 @@ export function SettingsPage() {
     try {
       const snap =
         mode === 'install'
-          ? await api.installSparklexService()
-          : await api.uninstallSparklexService()
+          ? await api.installPrismlineService()
+          : await api.uninstallPrismlineService()
       if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
       setServiceStatus(snap)
       notify(
         'ok',
         mode === 'install'
-          ? '已发起 SparkleXService 安装请求（请在 UAC 窗口确认）'
-          : '已发起 SparkleXService 卸载请求（请在 UAC 窗口确认）'
+          ? '已发起 PrismlineService 安装请求（请在 UAC 窗口确认）'
+          : '已发起 PrismlineService 卸载请求（请在 UAC 窗口确认）'
       )
     } catch (e) {
       if (!mountedRef.current || reqId !== serviceReqSeqRef.current) return
@@ -1154,7 +1154,7 @@ export function SettingsPage() {
     const cur = useAppStore.getState().settings?.webdav
     const nextWebDav = {
       url: webdavUrlDraft.trim() || 'https://dav.jianguoyun.com/dav/',
-      backupPath: webdavDirDraft.trim() || 'SparkleX',
+      backupPath: webdavDirDraft.trim() || 'Prismline',
       username: webdavUserDraft.trim(),
       password: webdavPassDraft
     }
@@ -1176,8 +1176,8 @@ export function SettingsPage() {
       if (isTauriEnv()) {
         const { save } = await import('@tauri-apps/plugin-dialog')
         const targetPath = await save({
-          defaultPath: `sparklex-backup-${new Date().toISOString().slice(0, 10)}.json`,
-          filters: [{ name: 'SparkleX Backup JSON', extensions: ['json'] }]
+          defaultPath: `prismline-backup-${new Date().toISOString().slice(0, 10)}.json`,
+          filters: [{ name: 'Prismline Backup JSON', extensions: ['json'] }]
         })
         if (!targetPath) return
         const savedPath = await api.exportLocalBackupToFile(targetPath, false)
@@ -1189,7 +1189,7 @@ export function SettingsPage() {
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `sparklex-backup-${new Date().toISOString().slice(0, 10)}.json`
+      a.download = `prismline-backup-${new Date().toISOString().slice(0, 10)}.json`
       document.body.appendChild(a)
       try {
         a.click()
@@ -1215,7 +1215,7 @@ export function SettingsPage() {
       const { open } = await import('@tauri-apps/plugin-dialog')
       const selected = await open({
         multiple: false,
-        filters: [{ name: 'SparkleX Backup JSON', extensions: ['json'] }]
+        filters: [{ name: 'Prismline Backup JSON', extensions: ['json'] }]
       })
       const filePath = typeof selected === 'string' ? selected : null
       if (!filePath) return
@@ -1707,7 +1707,7 @@ export function SettingsPage() {
                             .then(() => {
                               if (parsed.theme) {
                                 try {
-                                  localStorage.setItem('sparklex-theme', parsed.theme)
+                                  localStorage.setItem('prismline-theme', parsed.theme)
                                 } catch {
                                   // ignore storage quota errors
                                 }
@@ -1718,7 +1718,7 @@ export function SettingsPage() {
                                   parsed.theme === 'dark'
                                 )
                                 window.dispatchEvent(
-                                  new CustomEvent('sparklex:set-theme', { detail: parsed.theme })
+                                  new CustomEvent('prismline:set-theme', { detail: parsed.theme })
                                 )
                               }
                               setPresetImportOpen(false)
@@ -1754,7 +1754,7 @@ export function SettingsPage() {
                       setPresetImportText(e.target.value)
                       if (presetImportErr) setPresetImportErr(null)
                     }}
-                    placeholder='{"schema":"sparklex-workspace-preset","version":1,"preset":{"sidebarStyle":"soft"}}'
+                    placeholder='{"schema":"prismline-workspace-preset","version":1,"preset":{"sidebarStyle":"soft"}}'
                     className="sx-input font-mono text-xs"
                   />
                 </div>
@@ -1924,7 +1924,7 @@ export function SettingsPage() {
                     fontWeight: fontWeightDraft
                   }}
                 >
-                  SparkleX 代理组 · 应用分流 · 链式代理 · 智能出口检测
+                  Prismline 代理组 · 应用分流 · 链式代理 · 智能出口检测
                 </div>
                 <div
                   className="text-[var(--ink-2)] num leading-relaxed"
@@ -2962,7 +2962,7 @@ export function SettingsPage() {
               <h2 className="text-sm font-semibold text-[var(--ink)]">桌面启动与托盘行为</h2>
               {(
                 [
-                  ['launchAtLogin', '开机自动启动 SparkleX（HKCU Run）'],
+                  ['launchAtLogin', '开机自动启动 Prismline（HKCU Run）'],
                   ['startMinimized', '启动时最小化到系统托盘'],
                   ['closeToTray', '关闭主窗口时隐藏到托盘而非退出']
                 ] as const
@@ -2987,7 +2987,7 @@ export function SettingsPage() {
                 />
               </div>
               <div className="text-[11px] text-[var(--muted)] border-t border-[var(--line)] pt-2">
-                托管内核会随 SparkleX 自动启动。系统代理与 TUN 仍由各自独立开关控制。
+                托管内核会随 Prismline 自动启动。系统代理与 TUN 仍由各自独立开关控制。
               </div>
             </div>
 
@@ -3686,21 +3686,24 @@ export function SettingsPage() {
               <div className="flex items-center justify-between gap-3 pt-1">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-[var(--ink)]">
-                    注册 <code className="font-mono text-[11px]">clash://</code> /{' '}
+                    注册 <code className="font-mono text-[11px]">prismline://</code> /{' '}
+                    <code className="font-mono text-[11px]">clash://</code> /{' '}
                     <code className="font-mono text-[11px]">mihomo://</code> 协议关联（HKCU · 免提权）
                   </div>
                   <div className="text-[11px] text-[var(--muted)] mt-0.5">
                     仅写入当前用户注册表{' '}
                     <code className="font-mono text-[11px]">HKEY_CURRENT_USER\Software\Classes</code>
-                    ，点击订阅导入链接自动唤起 SparkleX
+                    ，点击订阅导入链接自动唤起 Prismline
                   </div>
                 </div>
                 <ToggleSwitch
                   checked={Boolean(
-                    urlSchemeStatus?.clashRegistered && urlSchemeStatus?.mihomoRegistered
+                    urlSchemeStatus?.prismlineRegistered &&
+                      urlSchemeStatus?.clashRegistered &&
+                      urlSchemeStatus?.mihomoRegistered
                   )}
                   disabled={urlSchemeBusy || urlSchemeStatus === null || !urlSchemeStatus.canManage}
-                  ariaLabel="注册 clash 与 mihomo 协议关联"
+                  ariaLabel="注册 prismline、clash 与 mihomo 协议关联"
                   onChange={(next) => void handleToggleUrlScheme(next)}
                 />
               </div>
@@ -3755,7 +3758,7 @@ export function SettingsPage() {
                     rows={4}
                     aria-label="粘贴备份 JSON"
                     className="sx-input font-mono text-[11px]"
-                    placeholder="粘贴此前导出的 sparklex-backup-*.json 内容..."
+                    placeholder="粘贴此前导出的 prismline-backup-*.json（兼容旧版 sparklex-backup-*.json）内容..."
                     value={backupJsonDraft}
                     onChange={(e) => setBackupJsonDraft(e.target.value)}
                   />
@@ -3790,7 +3793,7 @@ export function SettingsPage() {
                   type="text"
                   aria-label="WebDAV 备份目录"
                   className="sx-input font-mono text-xs"
-                  placeholder="SparkleX"
+                  placeholder="Prismline"
                   value={webdavDirDraft}
                   onFocus={() => {
                     focusedFieldRef.current = 'webdavDir'
@@ -3871,7 +3874,18 @@ export function SettingsPage() {
 
             <div className="sx-card p-5 space-y-2.5" data-testid="settings-about-license-card">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--ink)]">关于 SparkleX 与开源许可</h2>
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src="/prismline-logo.png"
+                    alt=""
+                    aria-hidden="true"
+                    className="w-8 h-8 shrink-0 object-contain drop-shadow-xs"
+                  />
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--ink)]">关于 Prismline 与开源许可</h2>
+                    <div className="text-[11px] text-[var(--muted)]">原名 SparkleX · 蓝调棱镜桌面版</div>
+                  </div>
+                </div>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-[var(--brand-soft)] text-[var(--brand-text)]">
                   v{pkgMeta.version} · GPL-3.0-or-later
                 </span>
@@ -4286,7 +4300,7 @@ export function SettingsPage() {
       </Modal>
       <Modal
         open={serviceConfirmMode !== null}
-        title={serviceConfirmMode === 'uninstall' ? '确认卸载 SparkleXService' : '确认安装 SparkleXService'}
+        title={serviceConfirmMode === 'uninstall' ? '确认卸载 PrismlineService' : '确认安装 PrismlineService'}
         subtitle="该操作需要 Windows 管理员 UAC 授权"
         onClose={() => setServiceConfirmMode(null)}
         widthClass="max-w-md"
@@ -4314,11 +4328,11 @@ export function SettingsPage() {
         <div data-testid="settings-service-confirm-modal" className="text-xs text-[var(--ink-2)] leading-relaxed space-y-2">
           {serviceConfirmMode === 'uninstall' ? (
             <p>
-              卸载将停止并移除可选的 <code className="font-mono">SparkleXService</code> 系统服务，不会影响默认零权限 RuleInject 模式、订阅或分流规则。
+              卸载将停止并移除可选的 <code className="font-mono">PrismlineService</code> 系统服务，不会影响默认零权限 RuleInject 模式、订阅或分流规则。
             </p>
           ) : (
             <p>
-              安装将注册 <code className="font-mono">SparkleXService</code>（Named Pipe + 64 位随机令牌鉴权，仅允许启动受管目录内的 <code className="font-mono">mihomo.exe</code> 与固定防火墙规则）。默认零权限模式无需安装。
+              安装将注册 <code className="font-mono">PrismlineService</code>（Named Pipe + 64 位随机令牌鉴权，仅允许启动受管目录内的 <code className="font-mono">mihomo.exe</code> 与固定防火墙规则）。默认零权限模式无需安装。
             </p>
           )}
         </div>

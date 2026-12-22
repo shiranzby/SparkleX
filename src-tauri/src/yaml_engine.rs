@@ -1152,7 +1152,7 @@ pub fn build_runtime_yaml_with_extensions(
     for chain in chains.iter().filter(|c| c.enabled) {
         let Some(planned_name) = planned_chain_names.get(&chain.id) else {
             eprintln!(
-                "[SparkleX] 跳过当前订阅缺失节点的链式代理: {} (landing={}, dialer={})",
+                "[Prismline] 跳过当前订阅缺失节点的链式代理: {} (landing={}, dialer={})",
                 chain.name, chain.landing_node, chain.dialer_proxy
             );
             continue;
@@ -1565,9 +1565,9 @@ pub fn build_runtime_yaml_with_extensions(
                 .unwrap_or_default();
             if !excl
                 .iter()
-                .any(|v| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case("sparklex.exe")))
+                .any(|v| v.as_str().is_some_and(|x| x.eq_ignore_ascii_case("prismline.exe")))
             {
-                excl.push(s("sparklex.exe"));
+                excl.push(s("prismline.exe"));
             }
             if let Some(ov) = active_overlay {
                 let proc_list: &[&str] = if ov.mode == "external_coexist" {
@@ -1907,13 +1907,13 @@ pub fn build_runtime_yaml_with_extensions(
         || !user_main_lines.is_empty()
         || user_match_line.is_some();
 
-    // 1. Loopback & self-process guard rules (prevents 127.0.0.1 / ::1 / sparklex.exe loops)
+    // 1. Loopback & self-process guard rules (prevents 127.0.0.1 / ::1 / prismline.exe loops)
     if has_custom_top_rules || effective_tun {
         for guard_line in [
             "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
             "IP-CIDR6,::1/128,DIRECT,no-resolve",
             "DOMAIN,localhost,DIRECT",
-            "PROCESS-NAME,sparklex.exe,DIRECT",
+            "PROCESS-NAME,prismline.exe,DIRECT",
         ] {
             push_unique_rule(&mut final_rules, &mut seen_rule_lines, guard_line.to_string());
         }
@@ -2974,7 +2974,7 @@ rules:
         assert_eq!(rules[0].as_str(), Some("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"));
         assert_eq!(rules[1].as_str(), Some("IP-CIDR6,::1/128,DIRECT,no-resolve"));
         assert_eq!(rules[2].as_str(), Some("DOMAIN,localhost,DIRECT"));
-        assert_eq!(rules[3].as_str(), Some("PROCESS-NAME,sparklex.exe,DIRECT"));
+        assert_eq!(rules[3].as_str(), Some("PROCESS-NAME,prismline.exe,DIRECT"));
         assert_eq!(
             rules[4].as_str(),
             Some(r"PROCESS-PATH,C:\Riot Games\VALORANT\VALORANT-Win64-Shipping.exe,DIRECT")
@@ -3354,7 +3354,7 @@ rules:
             .and_then(|v| v.as_sequence())
             .map(|seq| seq.iter().filter_map(|v| v.as_str()).collect())
             .unwrap_or_default();
-        assert_eq!(excludes, vec!["sparklex.exe"]);
+        assert_eq!(excludes, vec!["prismline.exe"]);
         let rule_strs: Vec<String> = map
             .get(&s("rules"))
             .unwrap()

@@ -35,11 +35,11 @@ pub fn build_mode_a_firewall_command(port: u16) -> String {
         DEFAULT_OVERLAY_SOCKS5_PORT
     };
     format!(
-        "netsh advfirewall firewall delete rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\"\n\
-         netsh advfirewall firewall add rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=TCP localport={0} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255\n\
-         netsh advfirewall firewall add rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=TCP localport={0} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n\
-         netsh advfirewall firewall add rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=UDP localport={0} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255\n\
-         netsh advfirewall firewall add rule name=\"SparkleX EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=UDP localport={0} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "netsh advfirewall firewall delete rule name=\"Prismline EasyTier SOCKS5 Block Non-Loopback\"\n\
+         netsh advfirewall firewall add rule name=\"Prismline EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=TCP localport={0} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255\n\
+         netsh advfirewall firewall add rule name=\"Prismline EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=TCP localport={0} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n\
+         netsh advfirewall firewall add rule name=\"Prismline EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=UDP localport={0} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255\n\
+         netsh advfirewall firewall add rule name=\"Prismline EasyTier SOCKS5 Block Non-Loopback\" dir=in action=block protocol=UDP localport={0} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
         safe_port
     )
 }

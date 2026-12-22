@@ -1868,7 +1868,7 @@ export function DashboardPage() {
                   : '尚未导入首个订阅配置'}
             </div>
             <div className="text-[11px] text-[var(--ink-2)]">
-              SparkleX 默认使用独立隔离端口（{settings.mixedPort} / {settings.controllerPort}），不会接管系统代理或现有代理客户端。
+              Prismline 默认使用独立隔离端口（{settings.mixedPort} / {settings.controllerPort}），不会接管系统代理或现有代理客户端。
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">

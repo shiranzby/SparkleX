@@ -20,7 +20,6 @@ import {
   Server,
   Settings,
   ShieldAlert,
-  Sparkles,
   Square,
   Waypoints,
   Wrench,
@@ -314,8 +313,18 @@ export function Layout({ children }: { children: ReactNode }) {
   const themeCtrlRef = useRef<ShiranThemeController | null>(null)
 
   useEffect(() => {
+    try {
+      if (!localStorage.getItem('prismline-theme')) {
+        const legacy = localStorage.getItem('sparklex-theme')
+        if (legacy === 'light' || legacy === 'dark') {
+          localStorage.setItem('prismline-theme', legacy)
+        }
+      }
+    } catch {
+      // ignore storage access errors
+    }
     const ctrl = initThemeToggle({
-      storageKey: 'sparklex-theme',
+      storageKey: 'prismline-theme',
       attribute: 'data-theme',
       extraAttributes: ['data-mode'],
       darkClassTarget: 'html',
@@ -339,9 +348,9 @@ export function Layout({ children }: { children: ReactNode }) {
         void ctrl.setTheme(next)
       }
     }
-    window.addEventListener('sparklex:set-theme', handleExternalTheme)
+    window.addEventListener('prismline:set-theme', handleExternalTheme)
     return () => {
-      window.removeEventListener('sparklex:set-theme', handleExternalTheme)
+      window.removeEventListener('prismline:set-theme', handleExternalTheme)
       observer?.disconnect()
       ctrl.destroy()
       themeCtrlRef.current = null
@@ -505,12 +514,15 @@ export function Layout({ children }: { children: ReactNode }) {
           aria-expanded={!sidebarCollapsed}
           title="点击展开 / 收起侧边栏"
         >
-          <div className="w-[calc(32px*var(--ui-scale,1))] h-[calc(32px*var(--ui-scale,1))] rounded-xl bg-[var(--brand)] text-[var(--brand-ink)] flex items-center justify-center shrink-0 shadow-xs">
-            <Sparkles className="w-4 h-4" />
-          </div>
+          <img
+            src="/prismline-logo.png"
+            alt=""
+            aria-hidden="true"
+            className="w-[calc(32px*var(--ui-scale,1))] h-[calc(32px*var(--ui-scale,1))] shrink-0 object-contain drop-shadow-xs"
+          />
           <div className="sb-hide min-w-0">
             <div className="text-sm font-semibold text-[var(--ink)] truncate leading-tight">
-              {settings?.brandName || 'SparkleX'}
+              {settings?.brandName || 'Prismline'}
             </div>
             <div className="text-[11px] text-[var(--muted)] truncate leading-tight mt-0.5">
               {coreStatus?.running ? `端口 ${settings?.mixedPort ?? 17890} 运行中` : '隔离待命中'}
@@ -645,7 +657,7 @@ export function Layout({ children }: { children: ReactNode }) {
         >
           <div className="flex items-center gap-3 min-w-0 overflow-hidden">
             <h1 className="text-base font-semibold text-[var(--ink)] truncate shrink-0 leading-none">
-              {NAV_ITEM_BY_ID.get(page)?.label ?? 'SparkleX'}
+              {NAV_ITEM_BY_ID.get(page)?.label ?? 'Prismline'}
             </h1>
             {settings?.brandSubtitle?.trim() && (
               <span className="text-xs text-[var(--muted)] truncate hidden md:inline leading-none">

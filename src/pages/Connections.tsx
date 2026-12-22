@@ -1120,7 +1120,7 @@ export function ConnectionsPage() {
                 const a = document.createElement('a')
                 try {
                   a.href = url
-                  a.download = `sparklex-connections-${Date.now()}.csv`
+                  a.download = `prismline-connections-${Date.now()}.csv`
                   document.body.appendChild(a)
                   a.click()
                 } finally {

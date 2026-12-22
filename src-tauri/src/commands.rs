@@ -774,7 +774,7 @@ async fn reconcile_and_apply_full_opts_for_profile(
         {
             state
                 .mihomo
-                .push_log(format!("[SparkleX] 链路聚合同步失败: {}", err));
+                .push_log(format!("[Prismline] 链路聚合同步失败: {}", err));
         }
     }
     Ok(apply_res)
@@ -798,9 +798,9 @@ fn sync_launch_at_login(base: &Path, enabled: bool) -> Result<(), String> {
             let clean = crate::url_scheme::validate_handler_exe_path(&exe)?;
             let quoted = format!("\"{}\"", clean);
             run_key
-                .set_value("SparkleX", &quoted)
+                .set_value("Prismline", &quoted)
                 .map_err(|e| format!("写入开机自启项失败: {}", e))?;
-        } else if let Err(e) = run_key.delete_value("SparkleX") {
+        } else if let Err(e) = run_key.delete_value("Prismline") {
             if e.kind() != std::io::ErrorKind::NotFound {
                 return Err(format!("删除开机自启项失败: {}", e));
             }
@@ -1563,17 +1563,17 @@ async fn save_settings_unlocked(
             }
             if crate::storage::is_live_app_dir(base) {
                 if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
-                    state.mihomo.push_log(format!("[SparkleX] 更新开机自启失败: {}", e));
+                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
                 }
             }
             if let Err(e) = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true) {
-                state.mihomo.push_log(format!("[SparkleX] 同步系统代理失败: {}", e));
+                state.mihomo.push_log(format!("[Prismline] 同步系统代理失败: {}", e));
             }
         } else {
             save_settings(base, &settings)?;
             if crate::storage::is_live_app_dir(base) {
                 if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
-                    state.mihomo.push_log(format!("[SparkleX] 更新开机自启失败: {}", e));
+                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
                 }
             }
             reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
@@ -1652,12 +1652,12 @@ async fn save_settings_unlocked(
         }
         if crate::storage::is_live_app_dir(base) {
             if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
-                state.mihomo.push_log(format!("[SparkleX] 更新开机自启失败: {}", e));
+                state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
             }
         }
         if want_pac {
             if let Err(e) = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true) {
-                state.mihomo.push_log(format!("[SparkleX] 同步系统代理失败: {}", e));
+                state.mihomo.push_log(format!("[Prismline] 同步系统代理失败: {}", e));
             }
         } else {
             reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
@@ -1825,7 +1825,7 @@ async fn save_settings_unlocked(
             save_settings(base, &settings)?;
             if crate::storage::is_live_app_dir(base) {
                 if let Err(e) = sync_launch_at_login(base, settings.launch_at_login) {
-                    state.mihomo.push_log(format!("[SparkleX] 更新开机自启失败: {}", e));
+                    state.mihomo.push_log(format!("[Prismline] 更新开机自启失败: {}", e));
                 }
             }
             reconcile_pac_and_sysproxy_in_dir(base, &settings, true, state).await;
@@ -1954,7 +1954,7 @@ pub async fn save_settings_cmd(
             let cur = load_settings(&base_cl);
             crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
         });
-        let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "settings-saved");
+        let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "settings-saved");
         let _ = saved;
     }
     crate::tray::refresh_tray(&app);
@@ -1977,7 +1977,7 @@ pub async fn cycle_proxy_mode_cmd(
     })
     .await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "proxy-mode");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "proxy-mode");
     Ok(saved)
 }
 
@@ -1999,7 +1999,7 @@ pub async fn set_floating_widget_visible_cmd(
         crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
     });
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "floating-widget");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "floating-widget");
     Ok(saved)
 }
 
@@ -2032,7 +2032,7 @@ pub async fn get_service_status_cmd() -> crate::service_client::ServiceStatusSna
 }
 
 #[tauri::command]
-pub async fn install_sparklex_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
+pub async fn install_prismline_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
     let base = app_data_dir();
     let base_for_op = base.clone();
     tokio::task::spawn_blocking(move || {
@@ -2044,7 +2044,7 @@ pub async fn install_sparklex_service_cmd() -> Result<crate::service_client::Ser
 }
 
 #[tauri::command]
-pub async fn uninstall_sparklex_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
+pub async fn uninstall_prismline_service_cmd() -> Result<crate::service_client::ServiceStatusSnapshot, String> {
     let base = app_data_dir();
     let base_for_op = base.clone();
     tokio::task::spawn_blocking(move || {
@@ -2517,7 +2517,7 @@ pub async fn import_profile_yaml_cmd(
     )
     .await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-imported");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-imported");
     Ok(store)
 }
 
@@ -2554,7 +2554,7 @@ pub async fn import_profile_url_cmd(
     )
     .await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-imported");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-imported");
     Ok(store)
 }
 
@@ -2695,7 +2695,7 @@ pub async fn save_profile_yaml_cmd(
     let base = app_data_dir();
     let store = save_profile_yaml_with_quota(&base, id, yaml_content, None, None, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-updated");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-updated");
     Ok(store)
 }
 
@@ -2752,7 +2752,7 @@ pub async fn activate_profile_cmd(
     let base = app_data_dir();
     let store = activate_profile_in_dir(&base, &id, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-activated");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-activated");
     Ok(store)
 }
 
@@ -2818,7 +2818,7 @@ pub async fn delete_profile_cmd(
     let base = app_data_dir();
     let store = delete_profile_in_dir(&base, &id, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-deleted");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-deleted");
     Ok(store)
 }
 
@@ -2871,7 +2871,7 @@ pub async fn update_profile_url_cmd(
     let base = app_data_dir();
     let store = update_profile_by_id_in_dir(&base, id, use_proxy, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-updated");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-updated");
     Ok(store)
 }
 
@@ -2910,7 +2910,7 @@ pub async fn reorder_profiles_cmd(
     let base = app_data_dir();
     let store = reorder_profiles_in_dir(&base, ordered_ids, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-reordered");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-reordered");
     Ok(store)
 }
 
@@ -2960,7 +2960,7 @@ pub async fn update_profile_info_cmd(
     }
     save_profile_store(&base, &store)?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "profile-updated");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "profile-updated");
     Ok(store)
 }
 
@@ -3070,7 +3070,7 @@ pub async fn save_chain_cmd(
     let base = app_data_dir();
     let list = save_chain_in_dir(&base, chain, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "chain-saved");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "chain-saved");
     Ok(list)
 }
 
@@ -3116,7 +3116,7 @@ pub async fn delete_chain_cmd(
     let base = app_data_dir();
     let list = delete_chain_in_dir(&base, &id, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "chain-deleted");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "chain-deleted");
     Ok(list)
 }
 
@@ -3468,7 +3468,7 @@ async fn start_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus
             state.mihomo.set_last_error(Some(err.clone()));
             state
                 .mihomo
-                .push_log(format!("[SparkleX] 启动前配置合成/校验失败: {}", err));
+                .push_log(format!("[Prismline] 启动前配置合成/校验失败: {}", err));
             return Err(err);
         }
     };
@@ -3484,7 +3484,7 @@ async fn start_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus
     let pool_cfg = load_proxy_pool(base);
     let overlay_cfg = load_overlay_mesh_config(base);
     if let Err(e) = state.overlay_mesh.reconcile(base, &overlay_cfg).await {
-        state.mihomo.push_log(format!("[SparkleX] 启动同步异地组网失败: {}", e));
+        state.mihomo.push_log(format!("[Prismline] 启动同步异地组网失败: {}", e));
     }
     if let Err(e) = reconcile_mux_for_apply(
         base,
@@ -3496,7 +3496,7 @@ async fn start_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus
     )
     .await
     {
-        state.mihomo.push_log(format!("[SparkleX] 启动同步链路聚合失败: {}", e));
+        state.mihomo.push_log(format!("[Prismline] 启动同步链路聚合失败: {}", e));
     }
     reconcile_pac_and_sysproxy_in_dir(base, &settings, true, state).await;
     replay_saved_group_selections(base, &settings, state).await;
@@ -3516,7 +3516,7 @@ pub async fn start_core_cmd(
     let base = app_data_dir();
     let status = start_core_in_dir(&base, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "core-started");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "core-started");
     Ok(status)
 }
 
@@ -3545,7 +3545,7 @@ pub async fn stop_core_cmd(
     let base = app_data_dir();
     let status = stop_core_in_dir(&base, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "core-stopped");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "core-stopped");
     Ok(status)
 }
 
@@ -3839,7 +3839,7 @@ pub async fn select_proxy_cmd(
     let base = app_data_dir();
     select_proxy_in_dir(&base, &group, &node, &state).await?;
     crate::tray::refresh_tray(&app);
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "proxy-selected");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "proxy-selected");
     Ok(())
 }
 
@@ -4064,7 +4064,7 @@ pub fn launch_proxied_terminal_cmd() -> Result<String, String> {
         let ps_script = format!(
             "$env:HTTP_PROXY='{hp}'; $env:HTTPS_PROXY='{hp}'; $env:ALL_PROXY='{sp}'; $env:NO_PROXY='{np}'; \
              $env:http_proxy='{hp}'; $env:https_proxy='{hp}'; $env:all_proxy='{sp}'; $env:no_proxy='{np}'; \
-             Write-Host 'SparkleX 代理终端已就绪 ({hp})' -ForegroundColor Cyan",
+             Write-Host 'Prismline 代理终端已就绪 ({hp})' -ForegroundColor Cyan",
             hp = http_proxy,
             sp = socks_proxy,
             np = no_proxy
@@ -4525,7 +4525,7 @@ pub fn export_diagnostic_bundle_in_dir(base: &Path, content: &str) -> Result<Str
     }
     fs::create_dir_all(&logs_dir).map_err(|e| format!("创建诊断日志目录失败: {}", e))?;
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-    let filename = format!("sparklex-diagnostic-{}.log", stamp);
+    let filename = format!("prismline-diagnostic-{}.log", stamp);
     let target = logs_dir.join(&filename);
     if crate::service_ipc::has_reparse_point_in_ancestry(&target) {
         return Err("诊断日志文件路径包含符号链接或重解析点".to_string());
@@ -4680,7 +4680,11 @@ pub fn unwrap_subscription_deep_link(raw: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if !lower.starts_with("clash://") && !lower.starts_with("mihomo://") {
+    if !lower.starts_with("prismline://")
+        && !lower.starts_with("clash://")
+        && !lower.starts_with("mihomo://")
+        && !lower.starts_with("sparklex://")
+    {
         return None;
     }
     let parsed = url::Url::parse(trimmed).ok()?;
@@ -5009,7 +5013,7 @@ async fn rollback_restored_backup(
         reconcile_pac_and_sysproxy_in_dir(base, old_settings, running_now, state).await;
         if crate::storage::is_live_app_dir(base) {
             if let Err(e) = sync_launch_at_login(base, old_settings.launch_at_login) {
-                state.mihomo.push_log(format!("[SparkleX] 回滚开机自启失败: {}", e));
+                state.mihomo.push_log(format!("[Prismline] 回滚开机自启失败: {}", e));
             }
         }
     }
@@ -5112,7 +5116,7 @@ pub async fn restore_backup_with_rollback_in_dir(
     }
     if crate::storage::is_live_app_dir(base) {
         if let Err(e) = sync_launch_at_login(base, restored.launch_at_login) {
-            state.mihomo.push_log(format!("[SparkleX] 恢复开机自启失败: {}", e));
+            state.mihomo.push_log(format!("[Prismline] 恢复开机自启失败: {}", e));
         }
     }
     Ok(restored)
@@ -5144,7 +5148,7 @@ pub async fn import_local_backup_cmd(
         let cur = load_settings(&base_cl);
         crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
     });
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "backup-restored");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "backup-restored");
     Ok(res)
 }
 
@@ -5190,7 +5194,7 @@ pub async fn webdav_restore_backup_cmd(
         let cur = load_settings(&base_cl);
         crate::reconcile_floating_widget_window(&h2, &cur, &base_cl);
     });
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "backup-restored");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "backup-restored");
     Ok(res)
 }
 
@@ -5414,7 +5418,7 @@ pub async fn start_proxy_pool_engine_cmd(
     let _refresh_guard = TrayRefreshOnDrop(&app);
     let base = app_data_dir();
     let status = start_proxy_pool_engine_in_dir(&base, &state).await?;
-    let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "proxy-pool-start");
+    let _ = tauri::Emitter::emit(&app, "prismline://state-changed", "proxy-pool-start");
     Ok(status)
 }
 
@@ -6055,7 +6059,7 @@ async fn maybe_apply_node_monitor_auto_switch(
     {
         if let Some(handle) = app {
             crate::tray::refresh_tray(handle);
-            let _ = tauri::Emitter::emit(handle, "sparklex://state-changed", "node-monitor-switched");
+            let _ = tauri::Emitter::emit(handle, "prismline://state-changed", "node-monitor-switched");
         }
         let entry = MonitorSwitchLogEntry {
             ts_ms: now_ms,

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use sparklex_lib::service_ipc::{
+use prismline_lib::service_ipc::{
     apply_admin_only_dacl, has_reparse_point_in_ancestry, is_valid_pipe_name,
     load_or_create_token_file, run_named_pipe_server, service_program_data_dir,
     DEFAULT_PIPE_NAME, DEFAULT_SERVICE_NAME, SCM_PIPE_SDDL, SERVICE_TOKEN_FILE,
@@ -279,7 +279,7 @@ mod scm {
     }
 
     pub fn install_service() -> Result<(), String> {
-        if !sparklex_lib::startup::is_process_elevated() {
+        if !prismline_lib::startup::is_process_elevated() {
             return Err("安装系统服务需要管理员权限".to_string());
         }
         let cur_exe =
@@ -288,7 +288,7 @@ mod scm {
             return Err("拒绝从包含符号链接或重解析点的路径安装系统服务".to_string());
         }
 
-        // Stage the service binary inside %ProgramData%\SparkleXService protected by SYSTEM+Admins DACL
+        // Stage the service binary inside %ProgramData%\PrismlineService protected by SYSTEM+Admins DACL
         // so modifying the user's app folder cannot escalate to SYSTEM.
         let base = service_program_data_dir();
         if has_reparse_point_in_ancestry(&base) {
@@ -306,7 +306,7 @@ mod scm {
             fs::create_dir_all(&d).map_err(|e| format!("创建服务目录失败: {}", e))?;
             apply_admin_only_dacl(&d)?;
         }
-        let dst_exe = base.join("sparklex-service.exe");
+        let dst_exe = base.join("prismline-service.exe");
         if has_reparse_point_in_ancestry(&dst_exe) {
             return Err("目标服务二进制包含非法重解析点".to_string());
         }
@@ -322,12 +322,12 @@ mod scm {
             .unwrap_or_else(|_| strip_v(&dst_exe));
         let same_exe = cur_cmp.eq_ignore_ascii_case(&dst_cmp);
         if dst_exe.exists() {
-            sparklex_lib::service_ipc::reject_hardlinks(&dst_exe)?;
+            prismline_lib::service_ipc::reject_hardlinks(&dst_exe)?;
             apply_admin_only_dacl(&dst_exe)?;
         }
         if !same_exe {
             // Stage copy with admin-only DACL BEFORE stopping the old service so partial failure never corrupts dst_exe.
-            let tmp_exe = base.join(format!("sparklex-service.new-{}.exe", uuid::Uuid::new_v4().simple()));
+            let tmp_exe = base.join(format!("prismline-service.new-{}.exe", uuid::Uuid::new_v4().simple()));
             if let Err(e) = fs::copy(&cur_exe, &tmp_exe) {
                 let _ = fs::remove_file(&tmp_exe);
                 return Err(format!("暂存服务二进制失败: {}", e));
@@ -378,11 +378,11 @@ mod scm {
         }
         apply_admin_only_dacl(&dst_exe)?;
         // Always regenerate token on install to eliminate any pre-planted token file.
-        sparklex_lib::service_ipc::regenerate_token_file(&base.join(SERVICE_TOKEN_FILE), true)?;
+        prismline_lib::service_ipc::regenerate_token_file(&base.join(SERVICE_TOKEN_FILE), true)?;
 
         let bin_path_quoted = format!("\"{}\"", dst_exe.to_string_lossy());
         let name_w = to_wide_nul(DEFAULT_SERVICE_NAME);
-        let display_w = to_wide_nul("SparkleX Helper Service");
+        let display_w = to_wide_nul("Prismline Helper Service");
         let bin_w = to_wide_nul(&bin_path_quoted);
 
         unsafe {
@@ -456,7 +456,7 @@ mod scm {
     }
 
     pub fn uninstall_service() -> Result<(), String> {
-        if !sparklex_lib::startup::is_process_elevated() {
+        if !prismline_lib::startup::is_process_elevated() {
             return Err("卸载系统服务需要管理员权限".to_string());
         }
         let name_w = to_wide_nul(DEFAULT_SERVICE_NAME);
@@ -492,7 +492,7 @@ mod scm {
         let cur_cmp = std::env::current_exe()
             .ok()
             .map(|p| fs::canonicalize(&p).map(|c| strip_v(&c)).unwrap_or_else(|_| strip_v(&p)));
-        for f in [SERVICE_TOKEN_FILE, "sparklex-service.exe"] {
+        for f in [SERVICE_TOKEN_FILE, "prismline-service.exe"] {
             let p = base.join(f);
             if !has_reparse_point_in_ancestry(&p) {
                 if let Err(e) = fs::remove_file(&p) {
@@ -500,7 +500,7 @@ mod scm {
                         continue;
                     }
                     let target_cmp = fs::canonicalize(&p).map(|c| strip_v(&c)).unwrap_or_else(|_| strip_v(&p));
-                    let is_self = f == "sparklex-service.exe"
+                    let is_self = f == "prismline-service.exe"
                         && cur_cmp.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&target_cmp));
                     if is_self && e.kind() == std::io::ErrorKind::PermissionDenied {
                         use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
@@ -531,7 +531,7 @@ fn main() {
             }
             #[cfg(not(target_os = "windows"))]
             {
-                Err("sparklex-service SCM 模式仅支持 Windows".to_string())
+                Err("prismline-service SCM 模式仅支持 Windows".to_string())
             }
         }
         Ok(CliMode::InstallService) => {
@@ -557,7 +557,7 @@ fn main() {
         Err(err) => Err(err),
     };
     if let Err(err) = res {
-        eprintln!("[sparklex-service] {}", err);
+        eprintln!("[prismline-service] {}", err);
         std::process::exit(1);
     }
 }

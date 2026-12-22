@@ -665,10 +665,10 @@ export function ProfilesPage() {
   const handleCopyDeepLink = async (p: ProfileMeta) => {
     setOpenMenuId(null)
     if (!p.url) return
-    const deep = `clash://install-config?url=${encodeURIComponent(p.url)}&name=${encodeURIComponent(p.name)}`
+    const deep = `prismline://install-config?url=${encodeURIComponent(p.url)}&name=${encodeURIComponent(p.name)}`
     const ok = await copyTextWithFallback(deep)
     if (ok) {
-      notify('ok', '已复制 clash:// 深链接')
+      notify('ok', '已复制 prismline:// 深链接')
     } else {
       notify('err', '复制失败，请在「编辑订阅信息」中手动复制')
     }
@@ -851,7 +851,7 @@ export function ProfilesPage() {
             <input
               type="text"
               className="sx-input pr-9"
-              placeholder="输入或粘贴 Clash / Mihomo 订阅链接（支持 clash:// 深链接）..."
+              placeholder="输入或粘贴订阅链接（支持 prismline://、clash://、mihomo://、sparklex://）..."
               value={quickUrl}
               onChange={(e) => setQuickUrl(e.target.value)}
               onKeyDown={(e) => {
@@ -1143,7 +1143,7 @@ export function ProfilesPage() {
                                   onClick={() => void handleCopyDeepLink(p)}
                                 >
                                   <Link2 className="w-3.5 h-3.5 shrink-0" />
-                                  <span>复制 clash:// 深链接</span>
+                                  <span>复制 prismline:// 深链接</span>
                                 </button>
                               </>
                             )}

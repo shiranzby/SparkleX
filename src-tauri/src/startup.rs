@@ -84,7 +84,7 @@ pub fn is_process_low_integrity() -> bool {
         .unwrap_or(false)
 }
 
-/// Returns a Low-Integrity-writable diagnostic directory under `%USERPROFILE%\AppData\LocalLow\SparkleX`.
+/// Returns a Low-Integrity-writable diagnostic directory under `%USERPROFILE%\AppData\LocalLow\Prismline`.
 pub fn low_integrity_log_base() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE")?;
     let trimmed = home.to_string_lossy().trim().to_string();
@@ -95,7 +95,7 @@ pub fn low_integrity_log_base() -> Option<PathBuf> {
         PathBuf::from(trimmed)
             .join("AppData")
             .join("LocalLow")
-            .join("SparkleX"),
+            .join("Prismline"),
     )
 }
 
@@ -104,15 +104,15 @@ pub fn low_integrity_log_base() -> Option<PathBuf> {
 pub fn format_low_integrity_message(exe_path: Option<&Path>, log_path: Option<&Path>) -> String {
     let exe_str = exe_path
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "sparklex.exe".to_string());
+        .unwrap_or_else(|| "prismline.exe".to_string());
     let mut msg = format!(
-        "SparkleX 当前在「低完整性 (Low Integrity)」受限权限下启动，无法读写 %LOCALAPPDATA%\\SparkleX 或启动 WebView2 界面。\n\n\
+        "Prismline 当前在「低完整性 (Low Integrity)」受限权限下启动，无法读写 %LOCALAPPDATA%\\Prismline 或启动 WebView2 界面。\n\n\
         常见原因：程序所在目录继承了 Windows `Low Mandatory Level` 标记，导致双击时被系统自动降权。\n\n\
         修复方式（任选其一）：\n\
         1. 若由源码构建，请改用 `pnpm build:desktop` 重新打包。\n\
         2. 在终端执行以下指令恢复程序完整性级别后重新双击：\n\
         icacls \"{}\" /setintegritylevel medium\n\
-        3. 或将程序复制到普通本地目录（如桌面或 D:\\Apps\\SparkleX）后运行。",
+        3. 或将程序复制到普通本地目录（如桌面或 D:\\Apps\\Prismline）后运行。",
         exe_str
     );
     if let Some(lp) = log_path {

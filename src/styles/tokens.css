@@ -39,7 +39,7 @@
   --app-font-weight: 400;
 }
 
-/* ==================== SparkleX 统一视觉体系（Sparkle × HeroUI 风格 · Light） ==================== */
+/* ==================== Prismline 统一视觉体系（Sparkle × HeroUI 风格 · Light） ==================== */
 :root,
 html[data-mode="light"],
 html[data-theme="light"] {
@@ -106,7 +106,7 @@ html[data-theme="light"] {
   --popover-blur: none;
 }
 
-/* ==================== SparkleX 统一视觉体系（Sparkle × HeroUI 风格 · Dark） ==================== */
+/* ==================== Prismline 统一视觉体系（Sparkle × HeroUI 风格 · Dark） ==================== */
 html[data-mode="dark"],
 html[data-theme="dark"],
 html.dark {

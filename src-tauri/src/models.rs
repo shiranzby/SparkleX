@@ -67,7 +67,7 @@ impl Default for WebDavConfig {
             url: "https://dav.jianguoyun.com/dav/".to_string(),
             username: String::new(),
             password: String::new(),
-            backup_path: "SparkleX".to_string(),
+            backup_path: "Prismline".to_string(),
         }
     }
 }
@@ -936,7 +936,7 @@ impl Default for AppSettings {
         Self {
             ui_mode: UiMode::Simple,
             skin: "sparkle".to_string(),
-            brand_name: "SparkleX".to_string(),
+            brand_name: "Prismline".to_string(),
             brand_subtitle: "按应用分流 · 链式代理 · 自愈工作台".to_string(),
             mixed_port: 17890,
             controller_port: 17897,
