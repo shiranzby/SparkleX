@@ -3,6 +3,7 @@ import {
   ArrowUp,
   Check,
   Code2,
+  Copy,
   Cpu,
   Eye,
   EyeOff,
@@ -40,7 +41,9 @@ import {
   type CoreReleaseCheck,
   type EngineMode,
   type FontPreference,
-  type NavPage
+  type NavPage,
+  type PacScriptPreview,
+  type SystemProxyMode
 } from '../types/sparklex'
 
 const DELAY_URL_PRESETS: CSelectOption[] = [
@@ -204,6 +207,29 @@ function validateDelayUrl(raw: string): string | null {
   return null
 }
 
+function validatePacPort(
+  raw: string,
+  mixedPort: number,
+  controllerPort: number,
+  checkCollision: boolean
+): { port: number | null; error: string | null } {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    return { port: null, error: 'PAC 端口必须在 1024 - 65534 之间' }
+  }
+  const n = Number(trimmed)
+  if (!Number.isInteger(n) || n < 1024 || n > 65534) {
+    return { port: null, error: 'PAC 端口必须在 1024 - 65534 之间' }
+  }
+  if (checkCollision && (n === 7890 || n === 7891 || n === 7897)) {
+    return { port: null, error: 'PAC 端口不能占用保留端口 7890/7891/7897' }
+  }
+  if (checkCollision && (n === mixedPort || n === controllerPort)) {
+    return { port: null, error: 'PAC 端口不能与 Mixed 或控制器端口相同' }
+  }
+  return { port: n, error: null }
+}
+
 type SettingsTab = 'appearance' | 'customization' | 'proxy_core' | 'network_dns'
 
 export function SettingsPage() {
@@ -258,6 +284,12 @@ export function SettingsPage() {
   const [delayTestUrlDraft, setDelayTestUrlDraft] = useState(
     settings?.delayTestUrl ?? 'https://www.gstatic.com/generate_204'
   )
+  const [pacPortDraft, setPacPortDraft] = useState(String(settings?.pacPort ?? 17899))
+  const [pacBypassInput, setPacBypassInput] = useState('')
+  const [pacPreviewOpen, setPacPreviewOpen] = useState(false)
+  const [pacPreview, setPacPreview] = useState<PacScriptPreview | null>(null)
+  const [pacPreviewLoading, setPacPreviewLoading] = useState(false)
+  const [pacPreviewErr, setPacPreviewErr] = useState<string | null>(null)
   const [customCssDraft, setCustomCssDraft] = useState(adv.customCss)
   const [accentHexDraft, setAccentHexDraft] = useState(adv.accentColor)
   const [showSecret, setShowSecret] = useState(false)
@@ -296,6 +328,7 @@ export function SettingsPage() {
   const brandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const secretTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const portTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pacPortTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const dnsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fontSizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fontWeightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -312,6 +345,7 @@ export function SettingsPage() {
     brandSubtitleDraft,
     mixedPortDraft,
     controllerPortDraft,
+    pacPortDraft,
     controllerSecretDraft,
     nameserversDraft,
     fontSizeDraft,
@@ -330,6 +364,7 @@ export function SettingsPage() {
     brandSubtitleDraft,
     mixedPortDraft,
     controllerPortDraft,
+    pacPortDraft,
     controllerSecretDraft,
     nameserversDraft,
     fontSizeDraft,
@@ -358,6 +393,9 @@ export function SettingsPage() {
     }
     if (focusedFieldRef.current !== 'controllerPort' && portTimerRef.current === null) {
       setControllerPortDraft(String(settings.controllerPort))
+    }
+    if (focusedFieldRef.current !== 'pacPort' && pacPortTimerRef.current === null) {
+      setPacPortDraft(String(settings.pacPort ?? 17899))
     }
     if (focusedFieldRef.current !== 'controllerSecret' && secretTimerRef.current === null) {
       setControllerSecretDraft(settings.controllerSecret)
@@ -437,6 +475,17 @@ export function SettingsPage() {
           }
         }
       }
+      if (pacPortTimerRef.current) {
+        clearTimeout(pacPortTimerRef.current)
+        pacPortTimerRef.current = null
+        if (latest) {
+          const isPac = latest.systemProxyEnabled && latest.systemProxyMode === 'pac'
+          const pp = validatePacPort(d.pacPortDraft, latest.mixedPort, latest.controllerPort, isPac)
+          if (pp.port !== null && pp.port !== (latest.pacPort ?? 17899)) {
+            settingsPatch.pacPort = pp.port
+          }
+        }
+      }
       if (dnsTimerRef.current) {
         clearTimeout(dnsTimerRef.current)
         dnsTimerRef.current = null
@@ -509,6 +558,103 @@ export function SettingsPage() {
     () => validateSettingsPorts(mixedPortDraft, controllerPortDraft),
     [mixedPortDraft, controllerPortDraft]
   )
+  const effectiveSysProxyMode: SystemProxyMode = !settings?.systemProxyEnabled
+    ? 'off'
+    : settings.systemProxyMode === 'pac'
+      ? 'pac'
+      : 'manual'
+  const pacPortValidation = useMemo(
+    () =>
+      validatePacPort(
+        pacPortDraft,
+        settings?.mixedPort ?? 17890,
+        settings?.controllerPort ?? 17897,
+        effectiveSysProxyMode === 'pac'
+      ),
+    [pacPortDraft, settings?.mixedPort, settings?.controllerPort, effectiveSysProxyMode]
+  )
+  const pacUrl = `http://127.0.0.1:${pacPortValidation.port ?? settings?.pacPort ?? 17899}/proxy.pac`
+  const pacCustomBypass = settings?.pacCustomBypass ?? ['localhost', '127.0.0.1', '*.local', '*.lan']
+
+  const loadPacPreview = useCallback(async () => {
+    setPacPreviewLoading(true)
+    setPacPreviewErr(null)
+    try {
+      const res = await api.getPacScriptPreview()
+      if (!mountedRef.current) return
+      setPacPreview(res)
+    } catch (e) {
+      if (!mountedRef.current) return
+      setPacPreviewErr(String(e))
+    } finally {
+      if (mountedRef.current) setPacPreviewLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!pacPreviewOpen) return
+    void loadPacPreview()
+  }, [
+    pacPreviewOpen,
+    loadPacPreview,
+    settings?.pacPort,
+    settings?.mixedPort,
+    settings?.systemProxyEnabled,
+    settings?.systemProxyMode,
+    settings?.pacCustomBypass,
+    coreStatus?.running
+  ])
+
+  const commitPacPortIfValid = useCallback(
+    async (raw: string) => {
+      const latest = useAppStore.getState().settings
+      if (!latest) return
+      const isPac = latest.systemProxyEnabled && latest.systemProxyMode === 'pac'
+      const v = validatePacPort(raw, latest.mixedPort, latest.controllerPort, isPac)
+      if (v.port === null || v.port === (latest.pacPort ?? 17899)) return
+      try {
+        await patchSettings({ pacPort: v.port })
+      } catch {
+        const fb = useAppStore.getState().settings
+        if (fb) setPacPortDraft(String(fb.pacPort ?? 17899))
+      }
+    },
+    [patchSettings]
+  )
+
+  const handleAddPacBypass = () => {
+    const clean = pacBypassInput.trim()
+    if (!clean) return
+    if (clean.length > 256 || /[\r\n\t]/.test(clean)) {
+      notify('err', '直连规则不能包含换行或超过 256 字符')
+      return
+    }
+    if (pacCustomBypass.length >= 64) {
+      notify('err', 'PAC 自定义直连规则最多允许 64 条')
+      return
+    }
+    if (pacCustomBypass.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      setPacBypassInput('')
+      return
+    }
+    setPacBypassInput('')
+    safePatchSettings({ pacCustomBypass: [...pacCustomBypass, clean] })
+  }
+
+  const handleRemovePacBypass = (target: string) => {
+    safePatchSettings({ pacCustomBypass: pacCustomBypass.filter((x) => x !== target) })
+  }
+
+  const handleCopyPacUrl = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(pacUrl)
+      }
+      notify('ok', `已复制 PAC 地址：${pacUrl}`)
+    } catch {
+      notify('info', `请手动复制 PAC 地址：${pacUrl}`)
+    }
+  }
   const secretError = useMemo(
     () => validateControllerSecret(controllerSecretDraft),
     [controllerSecretDraft]
@@ -2417,6 +2563,228 @@ export function SettingsPage() {
               ))}
               <div className="text-[11px] text-[var(--muted)] border-t border-[var(--line)] pt-2">
                 托管内核会随 SparkleX 自动启动。系统代理与 TUN 仍由各自独立开关控制。
+              </div>
+            </div>
+
+            <div className="sx-card p-5 space-y-3.5" data-testid="settings-pac-card">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ink)] flex items-center gap-2">
+                  <Network className="w-4 h-4 text-[var(--brand)]" />
+                  <span>系统代理与 PAC 自动脚本</span>
+                </h2>
+                <span
+                  className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                    effectiveSysProxyMode === 'pac' && coreStatus?.running
+                      ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                      : effectiveSysProxyMode === 'pac'
+                        ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
+                        : 'bg-[var(--surface-2)] text-[var(--muted)]'
+                  }`}
+                >
+                  {effectiveSysProxyMode === 'pac' && coreStatus?.running
+                    ? 'PAC 服务已接管'
+                    : effectiveSysProxyMode === 'pac'
+                      ? '待内核启动'
+                      : effectiveSysProxyMode === 'manual'
+                        ? '手动全局代理'
+                        : '未启用'}
+                </span>
+              </div>
+
+              <div>
+                <label className="block text-xs text-[var(--muted)] mb-1.5">系统代理模式</label>
+                <SegmentedTabs<SystemProxyMode>
+                  fullWidth
+                  size="xs"
+                  role="group"
+                  ariaLabel="系统代理模式"
+                  testId="settings-sysproxy-mode"
+                  value={effectiveSysProxyMode}
+                  onChange={(mode) => {
+                    safePatchSettings({
+                      systemProxyMode: mode,
+                      systemProxyEnabled: mode !== 'off'
+                    })
+                  }}
+                  options={[
+                    { value: 'off', label: '关闭' },
+                    { value: 'manual', label: '手动代理' },
+                    { value: 'pac', label: 'PAC 自动脚本' }
+                  ]}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-[130px_1fr] gap-2.5 items-start">
+                <div>
+                  <label htmlFor="settings-pac-port" className="block text-xs text-[var(--muted)] mb-1">
+                    PAC 端口
+                  </label>
+                  <input
+                    id="settings-pac-port"
+                    data-testid="settings-pac-port"
+                    type="text"
+                    inputMode="numeric"
+                    className={`sx-input text-xs font-mono ${pacPortValidation.error ? 'border-[var(--red)]' : ''}`}
+                    value={pacPortDraft}
+                    onFocus={() => {
+                      focusedFieldRef.current = 'pacPort'
+                    }}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setPacPortDraft(v)
+                      if (pacPortTimerRef.current) clearTimeout(pacPortTimerRef.current)
+                      pacPortTimerRef.current = setTimeout(() => {
+                        pacPortTimerRef.current = null
+                        void commitPacPortIfValid(v)
+                      }, DRAFT_DEBOUNCE_MS)
+                    }}
+                    onBlur={() => {
+                      focusedFieldRef.current = null
+                      if (pacPortTimerRef.current) {
+                        clearTimeout(pacPortTimerRef.current)
+                        pacPortTimerRef.current = null
+                      }
+                      void commitPacPortIfValid(pacPortDraft)
+                    }}
+                  />
+                  {pacPortValidation.error && (
+                    <p className="text-[11px] text-[var(--red-ink)] mt-1">{pacPortValidation.error}</p>
+                  )}
+                </div>
+                <div>
+                  <label htmlFor="settings-pac-url" className="block text-xs text-[var(--muted)] mb-1">
+                    本地 PAC 脚本地址
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="settings-pac-url"
+                      type="text"
+                      readOnly
+                      className="sx-input text-xs font-mono flex-1 text-[var(--ink-2)]"
+                      value={pacUrl}
+                    />
+                    <button
+                      type="button"
+                      data-testid="settings-copy-pac-url"
+                      className="sx-btn text-xs shrink-0 px-2.5"
+                      onClick={() => void handleCopyPacUrl()}
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      复制
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--muted)]">自定义直连绕过规则（域名 / 通配 / IPv4 CIDR）</span>
+                  <span className="text-[11px] text-[var(--muted)] font-mono">
+                    {pacCustomBypass.length} / 64
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    data-testid="settings-pac-bypass-input"
+                    aria-label="新增 PAC 直连绕过规则"
+                    className="sx-input text-xs font-mono flex-1"
+                    placeholder="如 *.corp.example 或 198.51.100.0/24"
+                    value={pacBypassInput}
+                    onChange={(e) => setPacBypassInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        handleAddPacBypass()
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="settings-pac-bypass-add"
+                    className="sx-btn text-xs shrink-0"
+                    onClick={handleAddPacBypass}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    添加
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5" data-testid="settings-pac-bypass-list">
+                  {pacCustomBypass.length === 0 ? (
+                    <span className="text-[11px] text-[var(--muted)]">暂无自定义直连规则（仍自动绕过内网与保留地址）</span>
+                  ) : (
+                    pacCustomBypass.map((item) => (
+                      <span
+                        key={item}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] border border-[var(--line)] px-2.5 py-0.5 text-[11px] font-mono text-[var(--ink-2)]"
+                      >
+                        <span>{item}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除直连规则 ${item}`}
+                          className="text-[var(--muted)] hover:text-[var(--red-ink)] transition-colors"
+                          onClick={() => handleRemovePacBypass(item)}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-[var(--line)] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="settings-pac-preview-toggle"
+                    className="sx-btn text-xs"
+                    onClick={() => setPacPreviewOpen((v) => !v)}
+                  >
+                    <Code2 className="w-3.5 h-3.5" />
+                    <span>{pacPreviewOpen ? '收起 PAC 脚本预览' : '预览 PAC 脚本'}</span>
+                  </button>
+                  {pacPreviewOpen && (
+                    <button
+                      type="button"
+                      disabled={pacPreviewLoading}
+                      className="sx-btn text-xs"
+                      onClick={() => void loadPacPreview()}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${pacPreviewLoading ? 'animate-spin' : ''}`} />
+                      刷新
+                    </button>
+                  )}
+                </div>
+                {pacPreviewOpen && (
+                  <div className="sx-card-subtle p-3 space-y-2" data-testid="settings-pac-preview-panel">
+                    {pacPreviewErr && (
+                      <div className="text-[11px] text-[var(--red-ink)]">{pacPreviewErr}</div>
+                    )}
+                    {pacPreview && (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-mono text-[var(--muted)] truncate">{pacPreview.pacUrl}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-medium ${
+                              pacPreview.running
+                                ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                                : 'bg-[var(--surface-2)] text-[var(--muted)]'
+                            }`}
+                          >
+                            {pacPreview.running ? '监听中' : '未监听'}
+                          </span>
+                        </div>
+                        <pre
+                          data-testid="settings-pac-preview-code"
+                          className="text-[11px] font-mono leading-relaxed text-[var(--ink-2)] bg-[var(--surface)] border border-[var(--line)] rounded-lg p-2.5 overflow-x-auto max-h-[220px]"
+                        >
+                          {pacPreview.script}
+                        </pre>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>

@@ -81,6 +81,9 @@ let mockSettings: AppSettings = {
   customNameservers: ['223.5.5.5', '119.29.29.29'],
   engineMode: 'ruleInject',
   systemProxyEnabled: false,
+  systemProxyMode: 'off',
+  pacPort: 17899,
+  pacCustomBypass: ['localhost', '127.0.0.1', '*.local', '*.lan'],
   tunEnabled: false,
   mihomoPath: null,
   font: {
@@ -2007,6 +2010,29 @@ export const api = {
     if (isTauriEnv()) return tauriInvoke('preview_overlay_yaml_rules_cmd', { config: config ?? null })
     const target = config ? validateAndNormalizeMockOverlay(config) : mockOverlayMeshConfig
     return buildMockOverlayRules(target)
+  },
+
+  async getPacScriptPreview(): Promise<import('../types/sparklex').PacScriptPreview> {
+    if (isTauriEnv()) return tauriInvoke('get_pac_script_preview_cmd')
+    const port = mockSettings.pacPort ?? 17899
+    const bypass = mockSettings.pacCustomBypass ?? ['localhost', '127.0.0.1', '*.local', '*.lan']
+    const mode = mockSettings.systemProxyEnabled
+      ? (mockSettings.systemProxyMode === 'pac' ? 'pac' : 'manual')
+      : 'off'
+    const script = [
+      '// SparkleX Auto-Generated PAC Script',
+      'function FindProxyForURL(url, host) {',
+      `  var bypass = ${JSON.stringify(bypass)};`,
+      '  if (isPlainHostName(host) || host === "localhost") return "DIRECT";',
+      `  return ${JSON.stringify(`PROXY 127.0.0.1:${mockSettings.mixedPort}; DIRECT`)};`,
+      '}'
+    ].join('\n')
+    return {
+      pacUrl: `http://127.0.0.1:${port}/proxy.pac`,
+      script,
+      running: mode === 'pac' && mockProxies.coreRunning,
+      mode
+    }
   }
 }
 

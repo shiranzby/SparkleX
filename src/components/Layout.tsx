@@ -481,7 +481,9 @@ export function Layout({ children }: { children: ReactNode }) {
               <div className="flex items-center justify-between">
                 <span>系统代理</span>
                 {settings?.systemProxyEnabled && coreStatus?.running ? (
-                  <span className="text-[var(--green-ink)] font-medium">已接管</span>
+                  <span className="text-[var(--green-ink)] font-medium">
+                    {settings.systemProxyMode === 'pac' ? 'PAC 接管' : '已接管'}
+                  </span>
                 ) : settings?.systemProxyEnabled ? (
                   <span
                     className="text-[var(--amber-ink)] font-medium"

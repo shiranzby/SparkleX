@@ -41,6 +41,40 @@ fn sanitize_pac_pattern(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+fn parse_ipv4_cidr(raw: &str) -> Option<(String, String)> {
+    let (ip_str, prefix_str) = raw.split_once('/')?;
+    let ip: Ipv4Addr = ip_str.trim().parse().ok()?;
+    let prefix: u32 = prefix_str.trim().parse().ok()?;
+    if prefix > 32 {
+        return None;
+    }
+    let mask_u32 = if prefix == 0 {
+        0u32
+    } else {
+        !0u32 << (32 - prefix)
+    };
+    let net = Ipv4Addr::from(u32::from(ip) & mask_u32);
+    let mask = Ipv4Addr::from(mask_u32);
+    Some((net.to_string(), mask.to_string()))
+}
+
+fn strip_optional_port(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        if let Some((inside, _rest)) = after_open.split_once(']') {
+            return inside.trim();
+        }
+    }
+    if trimmed.matches(':').count() == 1 {
+        if let Some((host, port)) = trimmed.split_once(':') {
+            if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+                return host.trim();
+            }
+        }
+    }
+    trimmed
+}
+
 /// Generates a standards-compliant `FindProxyForURL(url, host)` PAC script.
 /// All user-supplied bypass entries are JSON-encoded to eliminate JavaScript injection risks.
 pub fn generate_pac_script(
@@ -50,6 +84,7 @@ pub fn generate_pac_script(
     overlay_domains: &[String],
 ) -> String {
     let mut exact_and_suffix: Vec<String> = Vec::new();
+    let mut cidr_bypass: Vec<(String, String)> = Vec::new();
     let mut push_unique = |raw: &str| {
         if let Some(clean) = sanitize_pac_pattern(raw) {
             if !exact_and_suffix.iter().any(|x| x.eq_ignore_ascii_case(&clean)) {
@@ -58,13 +93,30 @@ pub fn generate_pac_script(
         }
     };
     for p in custom_bypass {
-        push_unique(p);
+        let trimmed = p.trim();
+        if let Some(pair) = parse_ipv4_cidr(trimmed) {
+            if !cidr_bypass.contains(&pair) {
+                cidr_bypass.push(pair);
+            }
+        } else {
+            push_unique(trimmed);
+        }
     }
     for t in lan_targets {
-        // Strip optional :port suffix for PAC hostname/IP checks
-        let bare = t.split(':').next().unwrap_or(t).trim();
-        if let Some((ip, _)) = bare.split_once('/') {
-            push_unique(ip);
+        let trimmed = t.trim();
+        if let Some(pair) = parse_ipv4_cidr(trimmed) {
+            if !cidr_bypass.contains(&pair) {
+                cidr_bypass.push(pair);
+            }
+            continue;
+        }
+        let bare = strip_optional_port(trimmed);
+        if let Some(pair) = parse_ipv4_cidr(bare) {
+            if !cidr_bypass.contains(&pair) {
+                cidr_bypass.push(pair);
+            }
+        } else if let Some((ip, _)) = bare.split_once('/') {
+            push_unique(ip.trim());
         } else {
             push_unique(bare);
         }
@@ -83,6 +135,7 @@ pub fn generate_pac_script(
 
     let patterns_json =
         serde_json::to_string(&exact_and_suffix).unwrap_or_else(|_| "[]".to_string());
+    let cidr_json = serde_json::to_string(&cidr_bypass).unwrap_or_else(|_| "[]".to_string());
     let proxy_return = format!("PROXY 127.0.0.1:{}; DIRECT", mixed_port);
     let proxy_return_json =
         serde_json::to_string(&proxy_return).unwrap_or_else(|_| r#""DIRECT""#.to_string());
@@ -103,6 +156,10 @@ function FindProxyForURL(url, host) {{
     if (isInNet(h, "169.254.0.0", "255.255.0.0")) return "DIRECT";
     if (isInNet(h, "100.64.0.0", "255.192.0.0")) return "DIRECT";
     if (isInNet(h, "0.0.0.0", "255.0.0.0")) return "DIRECT";
+    var cidrBypass = {cidr_json};
+    for (var c = 0; c < cidrBypass.length; c++) {{
+      if (isInNet(h, cidrBypass[c][0], cidrBypass[c][1])) return "DIRECT";
+    }}
   }}
   var bypass = {patterns_json};
   for (var i = 0; i < bypass.length; i++) {{
@@ -118,6 +175,7 @@ function FindProxyForURL(url, host) {{
   return {proxy_return_json};
 }}
 "#,
+        cidr_json = cidr_json,
         patterns_json = patterns_json,
         proxy_return_json = proxy_return_json
     )
@@ -186,10 +244,13 @@ async fn handle_pac_http_client(mut stream: TcpStream, script: Arc<RwLock<String
         content_type,
         body_bytes.len()
     );
-    if stream.write_all(header.as_bytes()).await.is_ok() && method != "HEAD" {
-        let _ = stream.write_all(body_bytes).await;
-    }
-    let _ = stream.shutdown().await;
+    let _ = tokio::time::timeout(HTTP_READ_TIMEOUT, async {
+        if stream.write_all(header.as_bytes()).await.is_ok() && method != "HEAD" {
+            let _ = stream.write_all(body_bytes).await;
+        }
+        let _ = stream.shutdown().await;
+    })
+    .await;
 }
 
 struct PacServerInner {
@@ -372,9 +433,25 @@ mod tests {
         assert!(script.contains("PROXY 127.0.0.1:17890; DIRECT"));
         assert!(script.contains("*.corp.example"));
         assert!(script.contains("*.ts.net"));
-        assert!(script.contains("192.168.50.0"));
+        assert!(script.contains(r#"["192.168.50.0","255.255.255.0"]"#));
         assert!(script.contains(r#"\"]; alert(1); //"#));
         assert!(!script.contains("bad\nline"));
+    }
+
+    #[test]
+    fn pac_script_handles_ipv4_cidr_and_ipv6_lan_targets() {
+        let lan_targets = vec![
+            "198.51.100.7/24".to_string(),
+            "203.0.113.10:8080".to_string(),
+            "fd00::1".to_string(),
+            "[fd00::2]:9090".to_string(),
+        ];
+        let script = generate_pac_script(17890, &[], &lan_targets, &[]);
+        assert!(script.contains(r#"["198.51.100.0","255.255.255.0"]"#));
+        assert!(script.contains(r#""203.0.113.10""#));
+        assert!(script.contains(r#""fd00::1""#));
+        assert!(script.contains(r#""fd00::2""#));
+        assert!(!script.contains(r#""fd00""#));
     }
 
     #[tokio::test]

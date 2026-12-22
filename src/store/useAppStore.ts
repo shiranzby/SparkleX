@@ -560,7 +560,18 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     updateSettings: (next) => commitSettingsSerialized(() => next),
 
-    patchSettings: (patch) => commitSettingsSerialized((base) => ({ ...base, ...patch })),
+    patchSettings: (patch) =>
+      commitSettingsSerialized((base) => {
+        const next: AppSettings = { ...base, ...patch }
+        if (patch.systemProxyMode !== undefined) {
+          next.systemProxyEnabled = patch.systemProxyMode !== 'off'
+        } else if (patch.systemProxyEnabled !== undefined) {
+          next.systemProxyMode = patch.systemProxyEnabled
+            ? (base.systemProxyMode === 'pac' ? 'pac' : 'manual')
+            : 'off'
+        }
+        return next
+      }),
 
     patchAdvanced: (patch) =>
       commitSettingsSerialized((base) => {

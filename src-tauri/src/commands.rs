@@ -357,6 +357,7 @@ pub struct AppState {
     pub node_monitor: Arc<NodeMonitorManager>,
     pub multipath_mux: Arc<MultipathMuxManager>,
     pub overlay_mesh: Arc<OverlayMeshManager>,
+    pub pac_server: Arc<crate::pac_server::PacServerManager>,
     pub telemetry_tracker: Mutex<TelemetrySpeedTracker>,
     pub group_sel_lock: Mutex<()>,
     pub select_proxy_lock: Arc<tokio::sync::Mutex<()>>,
@@ -391,6 +392,7 @@ impl AppState {
             node_monitor: Arc::new(NodeMonitorManager::default()),
             multipath_mux: Arc::new(MultipathMuxManager::default()),
             overlay_mesh: Arc::new(OverlayMeshManager::default()),
+            pac_server: Arc::new(crate::pac_server::PacServerManager::default()),
             telemetry_tracker: Mutex::new(TelemetrySpeedTracker::default()),
             group_sel_lock: Mutex::new(()),
             select_proxy_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -575,6 +577,9 @@ async fn reconcile_and_apply_full_opts(
     let overlay_cfg = load_overlay_mesh_config(base);
     let core_running_before = state.mihomo.status(base, settings).running;
     let mut extra_excludes = vec![settings.mixed_port, settings.controller_port, 7890, 7891, 7897];
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        extra_excludes.push(settings.pac_port);
+    }
     if pool_cfg.enabled {
         for e in &pool_cfg.entries {
             if e.enabled && e.port >= 1024 {
@@ -636,6 +641,9 @@ async fn reconcile_and_apply_full_opts(
             7891u16,
             7897u16,
         ]);
+        if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+            blocked_ports.insert(settings.pac_port);
+        }
         for p in extra_excludes {
             blocked_ports.insert(p);
         }
@@ -703,6 +711,9 @@ async fn reconcile_mux_for_apply(
         7891u16,
         7897u16,
     ]);
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        blocked_ports.insert(settings.pac_port);
+    }
     for p in state.rate_limiter.all_reserved_ports() {
         blocked_ports.insert(p);
     }
@@ -825,6 +836,17 @@ pub(crate) fn validate_settings_input(settings: &AppSettings) -> Result<(), Stri
     {
         return Err(format!("无效 geodata-loader 模式: {}", loader));
     }
+    if settings.pac_port < 1024 || settings.pac_port == 65535 {
+        return Err("PAC 服务端口必须在 1024 - 65534 之间".to_string());
+    }
+    if settings.effective_system_proxy_mode() == "pac"
+        && (settings.pac_port == settings.mixed_port || settings.pac_port == settings.controller_port)
+    {
+        return Err("PAC 服务端口不能与 Mixed 或控制器端口相同".to_string());
+    }
+    if settings.pac_custom_bypass.len() > 64 {
+        return Err("PAC 自定义直连规则最多允许 64 条".to_string());
+    }
     for (label, raw) in [
         ("geox-url.geoip", settings.advanced.geox_geoip_url.trim()),
         ("geox-url.geosite", settings.advanced.geox_geosite_url.trim()),
@@ -881,10 +903,18 @@ fn validate_settings_ports_against_extensions(
     settings: &AppSettings,
     state: &AppState,
 ) -> Result<(), String> {
+    let pac_check = settings.effective_system_proxy_mode() == "pac";
+    if pac_check && (settings.pac_port == 7890 || settings.pac_port == 7891 || settings.pac_port == 7897) {
+        return Err("PAC 服务端口不能占用保留端口 7890/7891/7897".to_string());
+    }
     let pool_cfg = load_proxy_pool(base);
     if pool_cfg.enabled {
         for e in &pool_cfg.entries {
-            if e.enabled && (e.port == settings.mixed_port || e.port == settings.controller_port) {
+            if e.enabled
+                && (e.port == settings.mixed_port
+                    || e.port == settings.controller_port
+                    || (pac_check && e.port == settings.pac_port))
+            {
                 return Err(format!(
                     "端口与已启用代理池入口「{}」(:{}) 冲突",
                     e.proxy_name, e.port
@@ -895,7 +925,8 @@ fn validate_settings_ports_against_extensions(
     let mux_cfg = load_link_aggregation_config(base);
     if mux_cfg.enabled
         && (mux_cfg.listen_port == settings.mixed_port
-            || mux_cfg.listen_port == settings.controller_port)
+            || mux_cfg.listen_port == settings.controller_port
+            || (pac_check && mux_cfg.listen_port == settings.pac_port))
     {
         return Err(format!(
             "端口与已启用链路聚合监听端口 :{} 冲突",
@@ -906,7 +937,8 @@ fn validate_settings_ports_against_extensions(
     if ov_cfg.enabled
         && ov_cfg.mode == "single_tun_userspace"
         && (ov_cfg.easytier_socks5_port == settings.mixed_port
-            || ov_cfg.easytier_socks5_port == settings.controller_port)
+            || ov_cfg.easytier_socks5_port == settings.controller_port
+            || (pac_check && ov_cfg.easytier_socks5_port == settings.pac_port))
     {
         return Err(format!(
             "端口与已启用异地组网 EasyTier SOCKS5 端口 :{} 冲突",
@@ -914,7 +946,10 @@ fn validate_settings_ports_against_extensions(
         ));
     }
     let rl_ports = state.rate_limiter.all_reserved_ports();
-    if rl_ports.contains(&settings.mixed_port) || rl_ports.contains(&settings.controller_port) {
+    if rl_ports.contains(&settings.mixed_port)
+        || rl_ports.contains(&settings.controller_port)
+        || (pac_check && rl_ports.contains(&settings.pac_port))
+    {
         return Err("端口与当前限速中继端口冲突".to_string());
     }
     Ok(())
@@ -1232,6 +1267,75 @@ async fn fetch_subscription_yaml(
     Ok((text, meta_headers))
 }
 
+pub(crate) async fn reconcile_pac_server_in_dir(
+    base: &Path,
+    settings: &AppSettings,
+    core_running: bool,
+    state: &AppState,
+) -> Result<(), String> {
+    let want_pac = core_running && settings.effective_system_proxy_mode() == "pac";
+    let ov_domains = load_overlay_mesh_config(base).mesh_domains;
+    let script = crate::pac_server::generate_pac_script(
+        settings.mixed_port,
+        &settings.pac_custom_bypass,
+        &settings.direct_bypass_lan_targets,
+        &ov_domains,
+    );
+    state
+        .pac_server
+        .reconcile(want_pac, settings.pac_port, script)
+        .await
+        .map(|_| ())
+}
+
+async fn reconcile_pac_and_sysproxy_in_dir(
+    base: &Path,
+    settings: &AppSettings,
+    core_running: bool,
+    state: &AppState,
+) {
+    let pac_ok = reconcile_pac_server_in_dir(base, settings, core_running, state)
+        .await
+        .map_err(|e| {
+            crate::startup::append_startup_log(base, &format!("pac reconcile failed: {}", e));
+        })
+        .is_ok();
+    let effective_running = if !pac_ok && settings.effective_system_proxy_mode() == "pac" {
+        false
+    } else {
+        core_running
+    };
+    let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, settings, effective_running);
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PacScriptPreview {
+    pub pac_url: String,
+    pub script: String,
+    pub running: bool,
+    pub mode: String,
+}
+
+#[tauri::command]
+pub fn get_pac_script_preview_cmd(state: State<'_, AppState>) -> PacScriptPreview {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let ov_domains = load_overlay_mesh_config(&base).mesh_domains;
+    let script = crate::pac_server::generate_pac_script(
+        settings.mixed_port,
+        &settings.pac_custom_bypass,
+        &settings.direct_bypass_lan_targets,
+        &ov_domains,
+    );
+    PacScriptPreview {
+        pac_url: crate::pac_server::build_pac_url(settings.pac_port),
+        script,
+        running: state.pac_server.is_running(),
+        mode: settings.effective_system_proxy_mode().to_string(),
+    }
+}
+
 pub async fn save_settings_in_dir(
     base: &Path,
     settings: AppSettings,
@@ -1279,13 +1383,18 @@ async fn save_settings_unlocked(
 
     if old_settings.mixed_port != settings.mixed_port
         || old_settings.controller_port != settings.controller_port
+        || old_settings.pac_port != settings.pac_port
+        || old_settings.effective_system_proxy_mode() != settings.effective_system_proxy_mode()
     {
         validate_settings_ports_against_extensions(base, &settings, state)?;
     }
 
+    settings.system_proxy_mode = settings.effective_system_proxy_mode().to_string();
     let was_running = state.mihomo.status(base, &old_settings).running;
     if !path_changed && !settings_affect_runtime_yaml(&old_settings, &settings) {
         settings.advanced.normalize();
+        settings.normalize_pac_fields();
+        reconcile_pac_server_in_dir(base, &settings, was_running, state).await?;
         save_settings(base, &settings)?;
         if crate::storage::is_live_app_dir(base) {
             sync_launch_at_login(settings.launch_at_login);
@@ -1338,11 +1447,13 @@ async fn save_settings_unlocked(
 
         state.windivert.update_plans(res.listener_plans);
         settings.advanced.normalize();
+        settings.normalize_pac_fields();
+        let _ = reconcile_pac_server_in_dir(base, &settings, was_running, state).await;
         save_settings(base, &settings)?;
         if crate::storage::is_live_app_dir(base) {
             sync_launch_at_login(settings.launch_at_login);
         }
-        let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, was_running);
+        reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
         let only_proxy_mode_changed = old_settings.proxy_mode != settings.proxy_mode
             && !settings_affect_runtime_yaml(
                 &old_settings,
@@ -1408,11 +1519,13 @@ async fn save_settings_unlocked(
                     state.multipath_mux.stop();
                     state.rate_limiter.stop_all();
                 }
-                let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(
+                reconcile_pac_and_sysproxy_in_dir(
                     base,
                     &old_settings,
                     state.mihomo.status(base, &old_settings).running,
-                );
+                    state,
+                )
+                .await;
                 return Err(sync_err);
             }
         }
@@ -1465,11 +1578,13 @@ async fn save_settings_unlocked(
                 state.multipath_mux.stop();
                 state.rate_limiter.stop_all();
             }
-            let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(
+            reconcile_pac_and_sysproxy_in_dir(
                 base,
                 &old_settings,
                 state.mihomo.status(base, &old_settings).running,
-            );
+                state,
+            )
+            .await;
             return Err(err);
         }
     };
@@ -1489,11 +1604,12 @@ async fn save_settings_unlocked(
             )
             .await;
             settings.advanced.normalize();
+            settings.normalize_pac_fields();
             save_settings(base, &settings)?;
             if crate::storage::is_live_app_dir(base) {
                 sync_launch_at_login(settings.launch_at_login);
             }
-            let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true);
+            reconcile_pac_and_sysproxy_in_dir(base, &settings, true, state).await;
             replay_saved_group_selections(base, &settings, state).await;
             state.probe_worker.clear_ippure_cache();
             Ok(settings)
@@ -1526,11 +1642,13 @@ async fn save_settings_unlocked(
                 state.multipath_mux.stop();
                 state.rate_limiter.stop_all();
             }
-            let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(
+            reconcile_pac_and_sysproxy_in_dir(
                 base,
                 &old_settings,
                 state.mihomo.status(base, &old_settings).running,
-            );
+                state,
+            )
+            .await;
             Err(format!(
                 "切换控制端口/密钥或内核失败，已自动回滚原配置（{}）",
                 start_err
@@ -2672,6 +2790,7 @@ pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStat
         state.overlay_mesh.stop();
         state.multipath_mux.stop();
         state.rate_limiter.stop_all();
+        state.pac_server.stop();
         let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, false);
         return Err(e);
     }
@@ -2688,7 +2807,7 @@ pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStat
         state,
     )
     .await;
-    let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true);
+    reconcile_pac_and_sysproxy_in_dir(base, &settings, true, state).await;
     replay_saved_group_selections(base, &settings, state).await;
     Ok(state.mihomo.status(base, &settings))
 }
@@ -2709,6 +2828,7 @@ pub async fn stop_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatu
     let _tx = state.tx_lock.lock().await;
     let settings = load_settings(base);
     let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, false);
+    state.pac_server.stop();
     state.traffic_stats.reset_cursors();
     state.overlay_mesh.stop();
     state.multipath_mux.stop();
@@ -4170,7 +4290,7 @@ async fn rollback_restored_backup(
         }
     }
     if restored_disk_ok {
-        let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, old_settings, running_now);
+        reconcile_pac_and_sysproxy_in_dir(base, old_settings, running_now, state).await;
         if crate::storage::is_live_app_dir(base) {
             sync_launch_at_login(old_settings.launch_at_login);
         }
@@ -4250,7 +4370,7 @@ pub async fn restore_backup_with_rollback_in_dir(
         )
         .await;
         replay_saved_group_selections(base, &restored, state).await;
-        let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &restored, true);
+        reconcile_pac_and_sysproxy_in_dir(base, &restored, true, state).await;
     } else {
         if let Err(e) = apply_current_state_unlocked(base, state).await {
             return Err(
@@ -4265,7 +4385,7 @@ pub async fn restore_backup_with_rollback_in_dir(
         } else {
             state.overlay_mesh.stop();
         }
-        let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &restored, running);
+        reconcile_pac_and_sysproxy_in_dir(base, &restored, running, state).await;
     }
     {
         let nm = load_node_monitor_config(base);
@@ -4348,6 +4468,9 @@ pub async fn save_proxy_pool_in_dir(
     let settings = load_settings(base);
     let prev_cfg = load_proxy_pool(base);
     let mut rl_ports = state.rate_limiter.all_reserved_ports();
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        rl_ports.push(settings.pac_port);
+    }
     let mux_cfg = load_link_aggregation_config(base);
     if mux_cfg.enabled && mux_cfg.listen_port >= 1024 {
         rl_ports.push(mux_cfg.listen_port);
@@ -4388,6 +4511,9 @@ pub async fn batch_assign_proxy_pool_in_dir(
     let mut cfg = prev_cfg.clone();
     cfg.start_port = start_port.max(1024);
     let mut reserved = HashSet::from([settings.mixed_port, settings.controller_port, 7890, 7891, 7897]);
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        reserved.insert(settings.pac_port);
+    }
     let mux_cfg = load_link_aggregation_config(base);
     if mux_cfg.enabled && mux_cfg.listen_port >= 1024 {
         reserved.insert(mux_cfg.listen_port);
@@ -4401,6 +4527,9 @@ pub async fn batch_assign_proxy_pool_in_dir(
     }
     cfg.entries = build_batch_pool_entries(&cfg.entries, &proxy_names, cfg.start_port, &reserved)?;
     let mut extra_ports: Vec<u16> = state.rate_limiter.all_reserved_ports().into_iter().collect();
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        extra_ports.push(settings.pac_port);
+    }
     if mux_cfg.enabled && mux_cfg.listen_port >= 1024 {
         extra_ports.push(mux_cfg.listen_port);
     }
@@ -4504,11 +4633,13 @@ pub async fn start_proxy_pool_engine_in_dir(
                     state.multipath_mux.stop();
                     state.rate_limiter.stop_all();
                 }
-                let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(
+                reconcile_pac_and_sysproxy_in_dir(
                     base,
                     &prev_settings,
                     state.mihomo.status(base, &prev_settings).running,
-                );
+                    state,
+                )
+                .await;
                 return Err(e);
             }
         }
@@ -4524,7 +4655,7 @@ pub async fn start_proxy_pool_engine_in_dir(
         state,
     )
     .await;
-    let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true);
+    reconcile_pac_and_sysproxy_in_dir(base, &settings, true, state).await;
     replay_saved_group_selections(base, &settings, state).await;
     Ok(status)
 }
@@ -4878,6 +5009,9 @@ async fn save_link_aggregation_config_unlocked(
     let pool_cfg = load_proxy_pool(base);
     let ov_cfg = load_overlay_mesh_config(base);
     let mut rate_ports = state.rate_limiter.all_reserved_ports();
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        rate_ports.push(settings.pac_port);
+    }
     if ov_cfg.enabled && ov_cfg.mode == "single_tun_userspace" && ov_cfg.easytier_socks5_port >= 1024 {
         rate_ports.push(ov_cfg.easytier_socks5_port);
     }
@@ -5007,7 +5141,10 @@ async fn save_overlay_mesh_config_unlocked(
     let settings = load_settings(base);
     let pool_cfg = load_proxy_pool(base);
     let mux_cfg = load_link_aggregation_config(base);
-    let rate_ports = state.rate_limiter.all_reserved_ports();
+    let mut rate_ports = state.rate_limiter.all_reserved_ports();
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        rate_ports.push(settings.pac_port);
+    }
     let mut norm = config;
     norm.normalize();
     validate_overlay_mesh_config(&norm, &settings, Some(&pool_cfg), Some(&mux_cfg), &rate_ports)?;
@@ -5057,6 +5194,7 @@ async fn save_overlay_mesh_config_unlocked(
             }
             return Err(err);
         }
+        let _ = reconcile_pac_server_in_dir(base, &settings, true, state).await;
     } else {
         state.overlay_mesh.stop();
     }

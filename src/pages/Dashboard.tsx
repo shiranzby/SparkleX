@@ -1122,7 +1122,7 @@ export function DashboardPage() {
                           系统代理 / Mixed ({settings.mixedPort})
                         </span>
                       </div>
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                         <div className="flex items-center gap-1.5">
                           <span className="text-[11px] text-[var(--muted)]">TUN</span>
                           <ToggleSwitch
@@ -1133,16 +1133,30 @@ export function DashboardPage() {
                             }}
                           />
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] text-[var(--muted)]">系统代理</span>
-                          <ToggleSwitch
-                            checked={settings.systemProxyEnabled}
-                            ariaLabel="系统代理开关"
-                            onChange={(next) => {
-                              void patchSettings({ systemProxyEnabled: next }).catch(() => undefined)
-                            }}
-                          />
-                        </div>
+                        <SegmentedTabs<'off' | 'manual' | 'pac'>
+                          size="xs"
+                          role="group"
+                          ariaLabel="系统代理模式"
+                          testId="dashboard-sysproxy-mode"
+                          value={
+                            !settings.systemProxyEnabled
+                              ? 'off'
+                              : settings.systemProxyMode === 'pac'
+                                ? 'pac'
+                                : 'manual'
+                          }
+                          onChange={(mode) => {
+                            void patchSettings({
+                              systemProxyMode: mode,
+                              systemProxyEnabled: mode !== 'off'
+                            }).catch(() => undefined)
+                          }}
+                          options={[
+                            { value: 'off', label: '关闭' },
+                            { value: 'manual', label: '手动' },
+                            { value: 'pac', label: 'PAC' }
+                          ]}
+                        />
                       </div>
                     </div>
                   )}

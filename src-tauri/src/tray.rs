@@ -45,7 +45,7 @@ struct TraySnapshot {
     status_label: String,
     toggle_label: String,
     tooltip: String,
-    sysproxy_checked: bool,
+    sysproxy_mode: String,
     tun_checked: bool,
     mode: String,
     profiles: Vec<(String, String, bool)>,
@@ -300,7 +300,7 @@ fn collect_tray_snapshot_sync(
         } else {
             "SparkleX · 已停止".to_string()
         },
-        sysproxy_checked: settings.system_proxy_enabled,
+        sysproxy_mode: settings.effective_system_proxy_mode().to_string(),
         tun_checked: settings.tun_enabled,
         mode,
         profiles,
@@ -317,14 +317,42 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
     let status_item = MenuItem::with_id(manager, "status", &snap.status_label, false, None::<&str>)?;
     let toggle_core_item =
         MenuItem::with_id(manager, "toggle_core", &snap.toggle_label, true, None::<&str>)?;
-    let sysproxy_item = CheckMenuItem::with_id(
-        manager,
-        "toggle_sysproxy",
-        "系统代理",
-        true,
-        snap.sysproxy_checked,
-        None::<&str>,
-    )?;
+    let sysproxy_submenu = {
+        let label = match snap.sysproxy_mode.as_str() {
+            "pac" => "系统代理：PAC 自动",
+            "manual" => "系统代理：手动代理",
+            _ => "系统代理：关闭",
+        };
+        let sub = Submenu::with_id(manager, "submenu_sysproxy", label, true)?;
+        let sp_off = CheckMenuItem::with_id(
+            manager,
+            "sysproxy_off",
+            "关闭系统代理",
+            true,
+            snap.sysproxy_mode == "off",
+            None::<&str>,
+        )?;
+        let sp_manual = CheckMenuItem::with_id(
+            manager,
+            "sysproxy_manual",
+            "手动系统代理",
+            true,
+            snap.sysproxy_mode == "manual",
+            None::<&str>,
+        )?;
+        let sp_pac = CheckMenuItem::with_id(
+            manager,
+            "sysproxy_pac",
+            "PAC 自动代理",
+            true,
+            snap.sysproxy_mode == "pac",
+            None::<&str>,
+        )?;
+        sub.append(&sp_off)?;
+        sub.append(&sp_manual)?;
+        sub.append(&sp_pac)?;
+        sub
+    };
     let tun_item = CheckMenuItem::with_id(
         manager,
         "toggle_tun",
@@ -447,7 +475,7 @@ fn build_tray_menu<M: tauri::Manager<Wry>>(
             &status_item,
             &toggle_core_item,
             &sep1,
-            &sysproxy_item,
+            &sysproxy_submenu,
             &tun_item,
             &sep2,
             &mode_rule_item,
@@ -675,7 +703,27 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "toggle_sysproxy" => {
                     spawn_tray_settings_mutation(app.clone(), "tray-sysproxy", |s| {
-                        s.system_proxy_enabled = !s.system_proxy_enabled;
+                        let next_on = !s.system_proxy_enabled;
+                        s.system_proxy_enabled = next_on;
+                        s.system_proxy_mode = if next_on { "manual" } else { "off" }.to_string();
+                    });
+                }
+                "sysproxy_off" => {
+                    spawn_tray_settings_mutation(app.clone(), "tray-sysproxy", |s| {
+                        s.system_proxy_enabled = false;
+                        s.system_proxy_mode = "off".to_string();
+                    });
+                }
+                "sysproxy_manual" => {
+                    spawn_tray_settings_mutation(app.clone(), "tray-sysproxy", |s| {
+                        s.system_proxy_enabled = true;
+                        s.system_proxy_mode = "manual".to_string();
+                    });
+                }
+                "sysproxy_pac" => {
+                    spawn_tray_settings_mutation(app.clone(), "tray-sysproxy", |s| {
+                        s.system_proxy_enabled = true;
+                        s.system_proxy_mode = "pac".to_string();
                     });
                 }
                 "toggle_tun" => {
@@ -713,6 +761,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     let base = app_data_dir();
                     let s = load_settings(&base);
                     let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
+                    app.state::<AppState>().pac_server.stop();
                     let _ = app.state::<AppState>().traffic_stats.flush_if_dirty();
                     app.state::<AppState>().overlay_mesh.stop();
                     app.state::<AppState>().multipath_mux.stop();
