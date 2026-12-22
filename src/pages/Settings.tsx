@@ -405,6 +405,11 @@ export function SettingsPage() {
   const [updateUseProxy, setUpdateUseProxy] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [releaseCheck, setReleaseCheck] = useState<CoreReleaseCheck | null>(null)
+  const [updatingCore, setUpdatingCore] = useState(false)
+  const [coreUpdateMsg, setCoreUpdateMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [appReleaseCheck, setAppReleaseCheck] = useState<CoreReleaseCheck | null>(null)
+  const [checkingAppRelease, setCheckingAppRelease] = useState(false)
+  const [appReleaseErr, setAppReleaseErr] = useState<string | null>(null)
   const [releaseCheckErr, setReleaseCheckErr] = useState<string | null>(null)
   const [webdavRestoreTarget, setWebdavRestoreTarget] = useState<string | null>(null)
   const [backupJsonDraft, setBackupJsonDraft] = useState('')
@@ -1695,12 +1700,24 @@ export function SettingsPage() {
                         try {
                           const parsed = parseWorkspacePresetJson(presetImportText)
                           setPresetImportErr(null)
-                          if (parsed.theme) {
-                            document.documentElement.setAttribute('data-theme', parsed.theme)
-                            document.documentElement.setAttribute('data-mode', parsed.theme)
-                          }
                           void patchAdvanced(parsed.preset)
                             .then(() => {
+                              if (parsed.theme) {
+                                try {
+                                  localStorage.setItem('sparklex-theme', parsed.theme)
+                                } catch {
+                                  // ignore storage quota errors
+                                }
+                                document.documentElement.setAttribute('data-theme', parsed.theme)
+                                document.documentElement.setAttribute('data-mode', parsed.theme)
+                                document.documentElement.classList.toggle(
+                                  'dark',
+                                  parsed.theme === 'dark'
+                                )
+                                window.dispatchEvent(
+                                  new CustomEvent('sparklex:set-theme', { detail: parsed.theme })
+                                )
+                              }
                               setPresetImportOpen(false)
                               notify('ok', '已导入工作区外观预设')
                             })
@@ -3403,14 +3420,16 @@ export function SettingsPage() {
                 </button>
               </div>
               {releaseCheckErr && (
-                <div className="text-[11px] text-[var(--red-ink)]">{releaseCheckErr}</div>
+                <div role="alert" className="text-[11px] text-[var(--red-ink)]">
+                  {releaseCheckErr}
+                </div>
               )}
               {releaseCheck && (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-[var(--line)]">
                   <span className="text-[var(--ink-2)] font-mono">
                     当前 {releaseCheck.currentVersion || '未运行'} · 最新 {releaseCheck.latestVersion}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`px-2 py-0.5 rounded-full font-medium ${
                         releaseCheck.hasUpdate
@@ -3426,6 +3445,46 @@ export function SettingsPage() {
                           ? '已获取 Alpha 滚动构建信息'
                           : '已是最新'}
                     </span>
+                    {releaseCheck.hasUpdate &&
+                      releaseCheck.downloadUrl &&
+                      releaseCheck.assetName &&
+                      (releaseCheck.assetSha256 || releaseCheck.checksumUrl) && (
+                        <button
+                          type="button"
+                          data-testid="settings-core-verify-update-btn"
+                          disabled={updatingCore}
+                          className="sx-btn sx-btn-primary text-[11px] min-h-[26px] px-2 py-0.5"
+                          onClick={() => {
+                            if (!releaseCheck.downloadUrl || !releaseCheck.assetName) return
+                            setUpdatingCore(true)
+                            setCoreUpdateMsg(null)
+                            void api
+                              .downloadAndVerifyMihomo({
+                                downloadUrl: releaseCheck.downloadUrl,
+                                assetName: releaseCheck.assetName,
+                                expectedSha256: releaseCheck.assetSha256 ?? null,
+                                checksumUrl: releaseCheck.checksumUrl ?? null,
+                                useProxy: updateUseProxy
+                              })
+                              .then((ver) => {
+                                if (mountedRef.current) {
+                                  setCoreUpdateMsg({ ok: true, text: `已校验并更新内核：${ver}` })
+                                }
+                                void refreshCore()
+                              })
+                              .catch((e) => {
+                                if (mountedRef.current) {
+                                  setCoreUpdateMsg({ ok: false, text: String(e) })
+                                }
+                              })
+                              .finally(() => {
+                                if (mountedRef.current) setUpdatingCore(false)
+                              })
+                          }}
+                        >
+                          {updatingCore ? '校验更新中...' : '校验并更新内核'}
+                        </button>
+                      )}
                     <button
                       type="button"
                       className="sx-btn text-[11px] min-h-[26px] px-2 py-0.5"
@@ -3434,6 +3493,19 @@ export function SettingsPage() {
                       前往 Release 下载
                     </button>
                   </div>
+                </div>
+              )}
+              {coreUpdateMsg && (
+                <div
+                  role={coreUpdateMsg.ok ? 'status' : 'alert'}
+                  data-testid="settings-core-update-status"
+                  className={`text-[11px] px-2.5 py-1.5 rounded-lg ${
+                    coreUpdateMsg.ok
+                      ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                      : 'bg-[var(--red-bg)] text-[var(--red-ink)]'
+                  }`}
+                >
+                  {coreUpdateMsg.text}
                 </div>
               )}
             </div>
@@ -3598,7 +3670,11 @@ export function SettingsPage() {
                       : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
                   }`}
                 >
-                  {urlSchemeStatus?.portableMode ? '便携模式 (exe/data)' : '标准模式'}
+                  {urlSchemeStatus === null
+                    ? '读取中...'
+                    : urlSchemeStatus.portableMode
+                      ? '便携模式 (exe/data)'
+                      : '标准模式'}
                 </span>
               </div>
               <div className="text-[11px] font-mono text-[var(--ink-2)] break-all">
@@ -3607,10 +3683,13 @@ export function SettingsPage() {
               <div className="flex items-center justify-between gap-3 pt-1">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-[var(--ink)]">
-                    注册 `clash://` / `mihomo://` 协议关联（HKCU · 免提权）
+                    注册 <code className="font-mono text-[11px]">clash://</code> /{' '}
+                    <code className="font-mono text-[11px]">mihomo://</code> 协议关联（HKCU · 免提权）
                   </div>
                   <div className="text-[11px] text-[var(--muted)] mt-0.5">
-                    仅写入当前用户注册表 `HKEY_CURRENT_USER\Software\Classes`，点击订阅导入链接自动唤起 SparkleX
+                    仅写入当前用户注册表{' '}
+                    <code className="font-mono text-[11px]">HKEY_CURRENT_USER\Software\Classes</code>
+                    ，点击订阅导入链接自动唤起 SparkleX
                   </div>
                 </div>
                 <ToggleSwitch
@@ -3632,7 +3711,7 @@ export function SettingsPage() {
                 </div>
               )}
               {urlSchemeStatus?.canManage === false && (
-                <span className="text-[11px] text-[var(--amber-ink)]">隔离数据目录已禁用注册表修改</span>
+                <div className="text-[11px] text-[var(--amber-ink)]">隔离数据目录已禁用注册表修改</div>
               )}
             </div>
 
@@ -3800,6 +3879,30 @@ export function SettingsPage() {
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="button"
+                  data-testid="settings-check-app-release-btn"
+                  disabled={checkingAppRelease}
+                  className="sx-btn text-xs"
+                  onClick={() => {
+                    setCheckingAppRelease(true)
+                    setAppReleaseErr(null)
+                    void api
+                      .checkAppRelease(updateUseProxy)
+                      .then((res) => {
+                        if (mountedRef.current) setAppReleaseCheck(res)
+                      })
+                      .catch((e) => {
+                        if (mountedRef.current) setAppReleaseErr(String(e))
+                      })
+                      .finally(() => {
+                        if (mountedRef.current) setCheckingAppRelease(false)
+                      })
+                  }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingAppRelease ? 'animate-spin' : ''}`} />
+                  <span>{checkingAppRelease ? '检查中...' : '检查应用更新'}</span>
+                </button>
+                <button
+                  type="button"
                   className="sx-btn text-xs"
                   onClick={() => openExternalUrl('https://github.com/shiranzby/SparkleX')}
                 >
@@ -3809,6 +3912,41 @@ export function SettingsPage() {
                   外部 Mihomo 内核遵循 GPL-3.0-only
                 </span>
               </div>
+              {appReleaseErr && (
+                <div role="alert" className="text-[11px] text-[var(--red-ink)]">
+                  {appReleaseErr}
+                </div>
+              )}
+              {appReleaseCheck && (
+                <div
+                  role="status"
+                  data-testid="settings-app-release-status"
+                  className="text-[11px] text-[var(--ink-2)] flex flex-wrap items-center gap-2 font-mono"
+                >
+                  <span>
+                    当前 v{appReleaseCheck.currentVersion} · 最新 {appReleaseCheck.latestVersion}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full font-sans font-medium ${
+                      appReleaseCheck.hasUpdate
+                        ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
+                        : 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                    }`}
+                  >
+                    {appReleaseCheck.hasUpdate ? '发现新版本' : '已是最新'}
+                  </span>
+                  {appReleaseCheck.hasUpdate && appReleaseCheck.releaseUrl && (
+                    <button
+                      type="button"
+                      data-testid="settings-app-release-link"
+                      className="sx-btn text-[11px] min-h-[26px] px-2 py-0.5 font-sans"
+                      onClick={() => openExternalUrl(appReleaseCheck.releaseUrl)}
+                    >
+                      前往 Release 下载
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>

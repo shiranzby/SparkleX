@@ -1780,6 +1780,38 @@ export function ProxiesPage() {
         })()}
       </div>
 
+      {uniqueTagLabels.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="proxies-tag-filter-bar">
+          <button
+            type="button"
+            aria-pressed={activeTagFilter === null}
+            onClick={() => setActiveTagFilter(null)}
+            className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
+              activeTagFilter === null
+                ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
+                : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
+            }`}
+          >
+            全部标签
+          </button>
+          {uniqueTagLabels.map((lbl) => (
+            <button
+              key={lbl}
+              type="button"
+              aria-pressed={activeTagFilter === lbl}
+              onClick={() => setActiveTagFilter((cur) => (cur === lbl ? null : lbl))}
+              className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
+                activeTagFilter === lbl
+                  ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
+                  : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Smooth CSS Grid Accordion Proxy Groups (Zero unmount flicker) */}
       <div className="space-y-2.5">
         {visibleGroups.length === 0 ? (
@@ -2055,38 +2087,6 @@ export function ProxiesPage() {
         )}
       </div>
 
-      {uniqueTagLabels.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5" data-testid="proxies-tag-filter-bar">
-          <button
-            type="button"
-            aria-pressed={activeTagFilter === null}
-            onClick={() => setActiveTagFilter(null)}
-            className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
-              activeTagFilter === null
-                ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
-                : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
-            }`}
-          >
-            全部标签
-          </button>
-          {uniqueTagLabels.map((lbl) => (
-            <button
-              key={lbl}
-              type="button"
-              aria-pressed={activeTagFilter === lbl}
-              onClick={() => setActiveTagFilter((cur) => (cur === lbl ? null : lbl))}
-              className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
-                activeTagFilter === lbl
-                  ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
-                  : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
-              }`}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
-      )}
-
       {/* Per-group node curation modal */}
       <Modal
         open={curateGroup !== null}
@@ -2191,7 +2191,40 @@ export function ProxiesPage() {
               {tagRuleError}
             </div>
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-[120px_1fr_auto] gap-2">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const label = tagLabelDraft.trim()
+              const pattern = tagPatternDraft.trim()
+              if (!label || label.length > MAX_NODE_TAG_LABEL) {
+                setTagRuleError(`标签名称长度必须为 1–${MAX_NODE_TAG_LABEL} 字符`)
+                return
+              }
+              if (!pattern) {
+                setTagRuleError('请输入匹配正则表达式')
+                return
+              }
+              if (nodeTagRules.length >= MAX_NODE_TAG_RULES) {
+                setTagRuleError(`最多支持 ${MAX_NODE_TAG_RULES} 条标签规则`)
+                return
+              }
+              const check = safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN)
+              if (check.error || !check.regex) {
+                setTagRuleError(check.error ?? '正则表达式无效')
+                return
+              }
+              const next: NodeTagRule[] = [
+                ...nodeTagRules,
+                { id: `tag-${Date.now().toString(36)}`, label, pattern }
+              ]
+              setNodeTagRules(next)
+              saveNodeTagRules(next)
+              setTagLabelDraft('')
+              setTagPatternDraft('')
+              setTagRuleError(null)
+            }}
+            className="grid grid-cols-1 sm:grid-cols-[120px_1fr_auto] gap-2"
+          >
             <input
               type="text"
               data-testid="proxies-tag-label-input"
@@ -2219,43 +2252,13 @@ export function ProxiesPage() {
               className="sx-input font-mono text-xs"
             />
             <button
-              type="button"
+              type="submit"
               data-testid="proxies-tag-add-btn"
               className="sx-btn sx-btn-primary text-xs"
-              onClick={() => {
-                const label = tagLabelDraft.trim()
-                const pattern = tagPatternDraft.trim()
-                if (!label || label.length > MAX_NODE_TAG_LABEL) {
-                  setTagRuleError(`标签名称长度必须为 1–${MAX_NODE_TAG_LABEL} 字符`)
-                  return
-                }
-                if (!pattern) {
-                  setTagRuleError('请输入匹配正则表达式')
-                  return
-                }
-                if (nodeTagRules.length >= MAX_NODE_TAG_RULES) {
-                  setTagRuleError(`最多支持 ${MAX_NODE_TAG_RULES} 条标签规则`)
-                  return
-                }
-                const check = safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN)
-                if (check.error || !check.regex) {
-                  setTagRuleError(check.error ?? '正则表达式无效')
-                  return
-                }
-                const next: NodeTagRule[] = [
-                  ...nodeTagRules,
-                  { id: `tag-${Date.now().toString(36)}`, label, pattern }
-                ]
-                setNodeTagRules(next)
-                saveNodeTagRules(next)
-                setTagLabelDraft('')
-                setTagPatternDraft('')
-                setTagRuleError(null)
-              }}
             >
               添加
             </button>
-          </div>
+          </form>
           {nodeTagRules.length === 0 ? (
             <div className="text-xs text-[var(--ink-2)] py-4 text-center">
               暂无自定义标签规则

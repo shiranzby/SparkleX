@@ -923,6 +923,8 @@ export interface CoreReleaseCheck {
   releaseUrl: string
   downloadUrl?: string | null
   assetName?: string | null
+  assetSha256?: string | null
+  checksumUrl?: string | null
   hasUpdate: boolean
   channel: string
 }

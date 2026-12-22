@@ -1102,12 +1102,15 @@ export function ConnectionsPage() {
                 const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
                 const url = URL.createObjectURL(blob)
                 const a = document.createElement('a')
-                a.href = url
-                a.download = `sparklex-connections-${Date.now()}.csv`
-                document.body.appendChild(a)
-                a.click()
-                document.body.removeChild(a)
-                URL.revokeObjectURL(url)
+                try {
+                  a.href = url
+                  a.download = `sparklex-connections-${Date.now()}.csv`
+                  document.body.appendChild(a)
+                  a.click()
+                } finally {
+                  if (a.parentNode) a.parentNode.removeChild(a)
+                  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+                }
                 notify('ok', `已导出 ${filtered.length} 条连接记录（已防 CSV 公式注入）`)
               }}
               className="px-3 py-1.5 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 disabled:opacity-40 sx-pressable"
@@ -1119,10 +1122,14 @@ export function ConnectionsPage() {
               data-testid="connections-pause-btn"
               aria-pressed={paused}
               onClick={() => setPaused((p) => !p)}
-              className="px-3 py-1.5 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 sx-pressable"
+              className={`px-3 py-1.5 text-xs rounded-[9px] border flex items-center gap-1 sx-pressable ${
+                paused
+                  ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                  : 'border-[var(--line)] hover:border-[var(--line-strong)]'
+              }`}
             >
               {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              {paused ? '继续' : '暂停'}
+              暂停采样
             </button>
             {paused && (
               <span

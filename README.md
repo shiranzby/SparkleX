@@ -25,17 +25,18 @@
 
 ## 架构专题文档
 
-- [多网卡链路聚合（HypoMux）与 EasyTier 集成可行性评估](docs/LINK_AGGREGATION_AND_EASYTIER_FEASIBILITY.md)：结合本机双物理网卡 + `et_mesh0` Wintun 拓扑，对比连接级多路径分流 vs 包级聚合、单/零额外虚拟网卡 vs Dual-TUN 利弊，并给出 EasyTier `--no-tun --socks5` 与外部共存防环双模式及三阶段演进路线图。
+- [多网卡链路聚合（HypoMux）与 EasyTier 集成可行性评估](docs/LINK_AGGREGATION_AND_EASYTIER_FEASIBILITY.md)：结合多物理网卡与虚拟组网拓扑，对比连接级多路径分流 vs 包级聚合、单/零额外虚拟网卡 vs Dual-TUN 利弊，并给出 EasyTier `--no-tun --socks5` 与外部共存防环双模式及三阶段演进路线图。
 - [Wave 4 竞品对标与架构审计报告](docs/COMPETITOR_BENCHMARK_AND_WAVE4_AUDIT.md)：记录 `R37–R51` 对标 Sparkle / FlClash / Mihomo Party / HypoMux / EasyTier / Tailscale 的已落地架构、安全边界与备份脱敏机制。
 
 ## 全局快捷键与无障碍体验
 
-- **`Ctrl/Cmd + F`**：在无模态弹窗遮挡时聚焦当前页主搜索框（覆盖概览以外全部 8 个检索页面：`proxies`/`chains`/`proxy_pool`/`apps`/`connections`/`traffic`/`rules`/`logs`）。
+- **`Ctrl/Cmd + K`**：打开全局命令面板（`CommandPalette.tsx`），快速跳转全部 16 个页面、切换代理模式、启停内核、切换主题或复制代理环境变量。
+- **`Ctrl/Cmd + F`**：在无模态弹窗遮挡时聚焦当前页主搜索框（覆盖概览以外全部 8 个检索页面：`proxies`/`chains`/`proxy_pool`/`apps`/`connections`/`traffic`/`rules`/`logs`）；在 `CodeEditor` 内唤起内联搜索条（`Escape` 不误关弹窗）。
 - **`Ctrl/Cmd + ,`**：快速跳转「设置」页面。
 - **`Ctrl/Cmd + B`**：在非文本输入焦点状态下折叠/展开侧边栏。
 - **`Ctrl/Cmd + S`**：在「分流规则」草稿已修改时保存并热重载；在「订阅配置」YAML 编辑弹窗中保存校验并生效。
 - **弹窗焦点管理**：`Modal` 统一支持首焦进入、`Tab`/`Shift+Tab` 焦点陷阱（顶层 `[aria-modal="true"]` 判定，兼容内嵌 `CSelect`/`OutboundTargetPicker` 弹出层）、IME 组合键安全的 `Escape` 关闭以及关闭后焦点恢复。
-- **无边框桌面交互与顺滑拖拽**：采用 `"decorations": false` 无边框窗口与 5 个最小权限无参窗口控制命令（`window_*_cmd`，React 单源拖拽与双击最大化）；`46px` 顶栏右上角三键窗控在最大化与非最大化全态统一为 `54px × 46px` 贴边横矩形与 100% 不透明 `color-mix()` 灰强调悬停/按下反馈；可重排模块与订阅/代理组/导航项统一接入 `usePointerReorder`（半透明悬浮预览克隆、虚线半透占位槽、`previewOrder` 松手锁存防回弹、120ms 归位过渡与 FLIP 同级平滑过渡，遵循 `prefers-reduced-motion`）与 `lastConfirmedSettings` 防污染设置队列；全站 15 页路由均改为静态直连导入，配合 120ms/350ms 交错 SWR 预热消除切页缓冲闪烁。
+- **无边框桌面交互与顺滑拖拽**：采用 `"decorations": false` 无边框窗口与 5 个最小权限无参窗口控制命令（`window_*_cmd`，React 单源拖拽与双击最大化）；`46px` 顶栏右上角三键窗控在最大化与非最大化全态统一为 `54px × 46px` 贴边横矩形与 100% 不透明 `color-mix()` 灰强调悬停/按下反馈；可重排模块与订阅/代理组/导航项统一接入 `usePointerReorder`（半透明悬浮预览克隆、虚线半透占位槽、`previewOrder` 松手锁存防回弹、120ms 归位过渡与 FLIP 同级平滑过渡，遵循 `prefers-reduced-motion`）与 `lastConfirmedSettings` 防污染设置队列；全站 16 页路由均改为静态直连导入，配合 120ms/350ms 交错 SWR 预热消除切页缓冲闪烁。
 
 ## 隔离共存与安全设计
 
@@ -49,7 +50,9 @@
 ## 前置说明
 
 - **Mihomo 内核**：可在「设置」中选择本地 `mihomo.exe`（自动同步至 `<数据目录>\bin\mihomo.exe`），或直接放置于该目录。
-- **WinDivert 驱动（可选）**：仅免 TUN 驱动层模式需要管理员权限与 `WinDivert64.sys` / `WinDivert.dll`；默认「规则置顶注入」模式零驱动可用。
+- **全站 16 页零依赖架构**：全路由静态直连（无 `<Suspense>` 闪烁），内置 `CodeEditor`（同步行号/语法高亮/YAML 实时校验）、YAML/零网络 Blob Web Worker JS 覆写（无 `'unsafe-eval'`）、工作区外观预设、规则命中模拟器、Mihomo DNS 查询工作台、便携模式（`portable.flag` / `<exe_dir>/data`）与免提权 `HKCU` `clash://`/`mihomo://` 协议关联。
+- **Mihomo 内核校验更新**：强制 HTTPS GitHub 白名单、128 MiB 流式读取、强制 SHA256 校验、纯 Rust ZIP 中央目录防 ZipSlip/炸弹预检、PE `MZ` 校验及 `-v`/`-t` 冒烟自动回滚。
+- **可选特权系统服务（`sparklex-service.exe`）**：默认零权限「规则置顶注入」无需安装任何服务；按需安装时固定 `%ProgramData%\SparkleXService` + `ADMIN_ONLY_SDDL` + Named Pipe SDDL + 发令牌前 PID 校验。
 
 ## 开源协议与署名要求
 
@@ -66,7 +69,7 @@
 # 启动前端开发服务器
 pnpm dev
 
-# 类型检查、单元测试与生产分包构建（静态直连 15 个页面消除桌面端切页缓冲闪屏）
+# 类型检查、单元测试与生产分包构建（静态直连 16 个页面消除桌面端切页缓冲闪屏）
 pnpm typecheck
 pnpm test
 pnpm build

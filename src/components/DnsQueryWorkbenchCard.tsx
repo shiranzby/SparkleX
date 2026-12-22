@@ -54,7 +54,7 @@ export function DnsQueryWorkbenchCard() {
           <h2 className="text-sm font-semibold text-[var(--ink)]">Mihomo DNS 查询工作台</h2>
         </div>
         <span className="text-[11px] text-[var(--muted)]">
-          直连托管内核 `/dns/query`（仅允许 A / AAAA / CNAME / TXT / MX / HTTPS）
+          直连托管内核 <code className="font-mono text-[11px]">/dns/query</code>（仅允许 A / AAAA / CNAME / TXT / MX / HTTPS）
         </span>
       </div>
 
@@ -98,7 +98,7 @@ export function DnsQueryWorkbenchCard() {
       )}
 
       {res && (
-        <div data-testid="dns-wb-result" className="sx-card-subtle p-3 space-y-2 text-xs">
+        <div role="status" data-testid="dns-wb-result" className="sx-card-subtle p-3 space-y-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={`text-[11px] font-semibold px-2 py-0.5 rounded font-mono ${
@@ -112,7 +112,7 @@ export function DnsQueryWorkbenchCard() {
             <span className="font-mono text-[11px] text-[var(--ink-2)]">
               {res.question} · {res.qtype}
             </span>
-            <span className="text-[11px] text-[var(--muted)] num">{res.elapsedMs} ms</span>
+            <span className="text-[11px] text-[var(--ink-2)] num">{res.elapsedMs} ms</span>
           </div>
           {res.answers.length === 0 ? (
             <div className="text-[11px] text-[var(--ink-2)]">（无应答记录）</div>
@@ -120,7 +120,7 @@ export function DnsQueryWorkbenchCard() {
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-[11px] font-mono">
                 <thead>
-                  <tr className="text-[var(--muted)] border-b border-[var(--line)]">
+                  <tr className="text-[var(--ink-2)] border-b border-[var(--line)]">
                     <th className="py-1 pr-3 font-medium">名称</th>
                     <th className="py-1 pr-3 font-medium">类型</th>
                     <th className="py-1 pr-3 font-medium">TTL</th>

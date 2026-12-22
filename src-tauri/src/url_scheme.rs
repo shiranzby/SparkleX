@@ -65,10 +65,39 @@ fn read_scheme_command(_scheme: &str) -> Option<String> {
     None
 }
 
+fn extract_command_executable(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let token = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        &rest[..end]
+    } else {
+        trimmed.split_whitespace().next()?
+    };
+    let clean = token.strip_prefix(r"\\?\").unwrap_or(token).trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.replace('/', "\\").to_ascii_lowercase())
+    }
+}
+
 fn command_belongs_to_sparklex(cmd: &str, current_exe: &str) -> bool {
-    let low = cmd.to_ascii_lowercase();
-    let cur_low = current_exe.to_ascii_lowercase();
-    (!cur_low.is_empty() && low.contains(&cur_low)) || low.contains("sparklex.exe")
+    let Some(exe) = extract_command_executable(cmd) else {
+        return false;
+    };
+    let cur_norm = current_exe
+        .strip_prefix(r"\\?\")
+        .unwrap_or(current_exe)
+        .trim()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if !cur_norm.is_empty() && exe == cur_norm {
+        return true;
+    }
+    exe.rsplit('\\').next() == Some("sparklex.exe")
 }
 
 pub fn get_url_scheme_status(base: &Path) -> UrlSchemeStatus {
@@ -87,7 +116,13 @@ pub fn get_url_scheme_status(base: &Path) -> UrlSchemeStatus {
     let mihomo_registered = mihomo_cmd
         .as_deref()
         .is_some_and(|c| command_belongs_to_sparklex(c, &current_exe));
-    let registered_exe = clash_cmd.or(mihomo_cmd);
+    let registered_exe = if clash_registered {
+        clash_cmd.and_then(|c| extract_command_executable(&c))
+    } else if mihomo_registered {
+        mihomo_cmd.and_then(|c| extract_command_executable(&c))
+    } else {
+        None
+    };
     let can_manage = cfg!(target_os = "windows")
         && !is_isolated_data_dir(base)
         && is_live_app_dir(base);
@@ -143,10 +178,11 @@ pub fn set_url_scheme_enabled(base: &Path, enabled: bool) -> Result<UrlSchemeSta
             }
         } else {
             for scheme in SUPPORTED_SCHEMES {
-                if let Some(existing) = read_scheme_command(scheme) {
-                    if !command_belongs_to_sparklex(&existing, &clean_exe) {
-                        continue;
-                    }
+                let Some(existing) = read_scheme_command(scheme) else {
+                    continue;
+                };
+                if !command_belongs_to_sparklex(&existing, &clean_exe) {
+                    continue;
                 }
                 let base_key_path = format!(r"Software\Classes\{}", scheme);
                 let _ = hkcu.delete_subkey_all(&base_key_path);
@@ -179,6 +215,9 @@ mod tests {
         );
         assert!(command_belongs_to_sparklex(&format_scheme_open_command(&clean), &clean));
         assert!(!command_belongs_to_sparklex(r#""C:\Other\app.exe" "%1""#, &clean));
+        assert!(!command_belongs_to_sparklex(r#""C:\Other\my-sparklex.exe" "%1""#, &clean));
+        assert!(!command_belongs_to_sparklex(r#""C:\Other\SparkleX.exe.bak" "%1""#, &clean));
+        assert!(!command_belongs_to_sparklex(r#""C:\Other\viewer.exe" "C:\SparkleX.exe""#, &clean));
 
         // Isolation guard must always refuse registry writes for temp dirs
         assert!(set_url_scheme_enabled(&tmp, true).is_err());

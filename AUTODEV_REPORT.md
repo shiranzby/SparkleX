@@ -1,9 +1,14 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 11:24:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.7.3`） ｜ 自主级别：`L3` ｜ 当前阶段：`R91–R92（v0.7.3）便携模式与 HKCU URL Scheme 通过，继续推进 R93–R95（v0.8.0 内核校验更新/CI/文档与双审）` ｜ 基线：`173 Rust 单测 + 7 隔离集成 + 78 Vitest + 380 CDP`
-> 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
+> 最后更新：`2026-12-22 11:39:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.8.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`Wave 9（v0.7.0–v0.8.0）已收口并通过双审与 380 CDP；Wave 10 四路只读审计并行进行中` ｜ 基线：`174 Rust 单测 + 7 隔离集成 + 78 Vitest + 380 CDP`
+> 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），将于 Wave 10 `v0.9.0` 统一出包热替换
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R92）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R59–R95）
+
+- **第 93–95 轮（已通过 · P0 · `v0.8.0` · 双审 `7A` / `7B` approve）：Mihomo SHA256/ZIP 校验更新 + GitHub CI/Release + NSIS Hooks + 社区治理文档 + 双审清零**
+  > 改动核心：`mihomo.rs` 新增 `parse_github_release_download_url(raw, "MetaCubeX/mihomo")`、`fetch_authoritative_mihomo_sha256`、`inspect_zip_central_directory_single_exe` / `inspect_zip_file_single_exe`（防 ZipSlip/符号链接/通配符/ZIP64/分卷/炸弹且流式不整包读入 128 MiB）、`run_command_with_timeout`（后台线程排空 stdout/stderr 防 pipe 死锁）、`verify_staged_mihomo_binary`（PE `MZ` + `-v`/`-t`）、`swap_staged_mihomo_binary`（全祖先重解析点校验与 `.prev` 回滚）及 `check_latest_app_release`；`MihomoManager::default()` 禁用控制器重定向；`commands.rs` 拆分 `start_core_unlocked`/`stop_core_unlocked`，`download_and_verify_mihomo_cmd` 在 `tx_lock` 外完成下载/校验/冒烟（保活 `use_proxy` 与零失败停机），仅在停止→替换→清除外部 `mihomo_path`→重启期间持锁；`url_scheme.rs` 改用严格可执行令牌匹配与空值跳过 `delete_subkey_all`；`yaml_engine.rs` 区分 IPv4/IPv6 CIDR、Unicode 字符通配符并补全复合规则计数；`powerFeatures.ts` 新增嵌套量词 ReDoS 拦截并拒绝超长规则；`nsis/hooks.nsh` 全限定 `$SYSDIR\taskkill.exe`/`sc.exe`；`.github/workflows/{ci,release}.yml` 独立 `run:` 步骤 + 产物强校验 + `contents: read`；新增 `CHANGELOG.md`/`SECURITY.md`/`CONTRIBUTING.md`；清零 `7B` 5 项 MAJOR + 11 项 MINOR（`CommandPalette` 焦点陷阱/ARIA/`pointerDown`、浅色 `--amber-ink: #92400e` AA、`Code` 去反引号、预设导入保存后再同步 `sparklex:set-theme`、`proxies-tag-filter-bar` 上移、`Logs` `.*` 34px 高度对齐、CSV 延迟回收、`README` 16 页修正）
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`cargo test --lib` **174/174**（6.17s）、`isolated_full_integration -- --test-threads=1` **7/7**（单测重跑 `it_04` 2.37s 零宿主机漂移）、`pnpm typecheck` 0 错、`pnpm test` **78/78**（20.14s）、`pnpm build` 2.48s、`node scripts/audit-layout-cdp.mjs` **380/380** `ok: true, findingsCount: 0, runtimeErrors: []`
+  > 独立双审：通过 — 首轮 `7A` 捕获 `tx_lock` 自死锁/停核早于下载/`mihomo_path` 回覆/ host-only 白名单/`hooks.nsh` CWE-426/`pwsh` 掩盖错误等 13 项，`7B` 捕获 5 项 MAJOR + 11 项 MINOR；全部清零复审后 **`7A: approve`** 与 **`7B: approve`**
 
 - **第 91–92 轮（已通过 · P1 · `v0.7.3`）：便携模式 (`portable.flag` / `<exe_dir>/data`) + 纯 `winreg` 免提权 `HKCU` `clash://`/`mihomo://` 协议关联**
   > 改动核心：`storage.rs` 新增 `resolve_data_dir_with` 与 `is_portable_mode()`（优先级：`SPARKLEX_DATA_DIR` > 无重解析点的 `<exe_dir>/data` > `%LOCALAPPDATA%\SparkleX`，且 `SPARKLEX_DATA_DIR` 非空时 `is_isolated_data_dir` 恒为 `true`、`is_live_app_dir` 恒为 `false`）；新增零新依赖 `src-tauri/src/url_scheme.rs`（直调 `winreg` 读写 `HKCU\Software\Classes\{clash,mihomo}`、严格校验 `.exe`/引号/控制字符/重解析点、卸载仅移除指向 SparkleX 的键、隔离目录硬拒写入）；`commands.rs`/`lib.rs` 注册 `get_url_scheme_status_cmd`/`set_url_scheme_enabled_cmd`；`Settings.tsx` Tab 3 新增「便携模式与协议关联」卡片（`urlSchemeBusyRef` 防双击）；补齐 Rust + 前端单测

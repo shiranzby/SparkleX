@@ -1,5 +1,5 @@
 import { CornerDownLeft, Search } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 
 export interface CommandPaletteAction {
@@ -18,7 +18,11 @@ interface CommandPaletteProps {
 }
 
 export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) {
+  const listboxId = useId()
+  const dialogRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const backdropPointerDownRef = useRef(false)
   const [query, setQuery] = useState('')
   const [activeIdx, setActiveIdx] = useState(0)
 
@@ -53,7 +57,16 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
     }
   }, [filtered.length, activeIdx])
 
+  useEffect(() => {
+    if (!open) return
+    const el = optionRefs.current[activeIdx]
+    el?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, activeIdx, filtered.length])
+
   if (!open) return null
+
+  const activeItem = filtered[activeIdx]
+  const activeOptionId = activeItem ? `${listboxId}-opt-${activeIdx}` : undefined
 
   const execute = (action: CommandPaletteAction | undefined) => {
     if (!action) return
@@ -67,6 +80,30 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
       e.preventDefault()
       e.stopPropagation()
       onClose()
+      return
+    }
+    if (e.key === 'Tab') {
+      const container = dialogRef.current
+      if (!container) return
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      )
+      if (focusables.length === 0) {
+        e.preventDefault()
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const cur = document.activeElement
+      if (e.shiftKey && (cur === first || !container.contains(cur))) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && (cur === last || !container.contains(cur))) {
+        e.preventDefault()
+        first.focus()
+      }
       return
     }
     if (e.key === 'ArrowDown' && filtered.length > 0) {
@@ -89,11 +126,17 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
     <div
       data-testid="command-palette-backdrop"
       className="fixed inset-0 z-[var(--z-modal)] flex items-start justify-center pt-[12vh] p-4 bg-black/45 backdrop-blur-xs"
+      onPointerDown={(e) => {
+        backdropPointerDownRef.current = e.target === e.currentTarget
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        const shouldClose = backdropPointerDownRef.current && e.target === e.currentTarget
+        backdropPointerDownRef.current = false
+        if (shouldClose) onClose()
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
@@ -106,6 +149,11 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={listboxId}
+            aria-activedescendant={activeOptionId}
             data-testid="command-palette-input"
             aria-label="搜索页面或快捷命令"
             value={query}
@@ -122,6 +170,7 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
         </div>
 
         <div
+          id={listboxId}
           role="listbox"
           aria-label="命令列表"
           className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5"
@@ -134,6 +183,10 @@ export function CommandPalette({ open, actions, onClose }: CommandPaletteProps) 
               return (
                 <button
                   key={item.id}
+                  id={`${listboxId}-opt-${idx}`}
+                  ref={(el) => {
+                    optionRefs.current[idx] = el
+                  }}
                   type="button"
                   role="option"
                   aria-selected={active}

@@ -1244,6 +1244,10 @@ pub struct CoreReleaseCheck {
     pub download_url: Option<String>,
     #[serde(default)]
     pub asset_name: Option<String>,
+    #[serde(default)]
+    pub asset_sha256: Option<String>,
+    #[serde(default)]
+    pub checksum_url: Option<String>,
     pub has_update: bool,
     pub channel: String,
 }

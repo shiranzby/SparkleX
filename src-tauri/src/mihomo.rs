@@ -35,6 +35,7 @@ impl Default for MihomoManager {
     fn default() -> Self {
         let http_client = Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(6))
             .build()
             .unwrap_or_else(|_| Client::new());
@@ -1503,6 +1504,49 @@ fn is_allowed_github_release_url(raw: &str) -> bool {
     )
 }
 
+pub fn parse_github_release_download_url(raw: &str, repo_slug: &str) -> Result<(String, String), String> {
+    let parsed = url::Url::parse(raw).map_err(|_| "下载地址格式无效".to_string())?;
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("下载地址必须为纯净的 HTTPS 官方 Release 链接".to_string());
+    }
+    if parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref() != Some("github.com") {
+        return Err(format!("仅允许从 https://github.com/{}/releases/download/ 下载", repo_slug));
+    }
+    let segs: Vec<&str> = parsed.path_segments().map(|it| it.collect()).unwrap_or_default();
+    let expected_prefix = repo_slug.split('/').collect::<Vec<&str>>();
+    if expected_prefix.len() != 2
+        || segs.len() != 6
+        || !segs[0].eq_ignore_ascii_case(expected_prefix[0])
+        || !segs[1].eq_ignore_ascii_case(expected_prefix[1])
+        || segs[2] != "releases"
+        || segs[3] != "download"
+    {
+        return Err(format!("下载地址路径不符合 {} 官方 Release 规范", repo_slug));
+    }
+    let tag = segs[4];
+    let file = segs[5];
+    if tag.is_empty()
+        || file.is_empty()
+        || tag == "."
+        || tag == ".."
+        || file == "."
+        || file == ".."
+        || tag.contains('\\')
+        || file.contains('\\')
+        || tag.contains('\0')
+        || file.contains('\0')
+    {
+        return Err("下载地址包含非法路径段".to_string());
+    }
+    Ok((tag.to_string(), file.to_string()))
+}
+
 pub fn parse_mihomo_release_json(
     json: &serde_json::Value,
     current_version: Option<String>,
@@ -1531,22 +1575,29 @@ pub fn parse_mihomo_release_json(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let pick_asset = |predicate: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
+    let pick_asset = |predicate: &dyn Fn(&str) -> bool| -> Option<(String, String, Option<String>)> {
         for a in &assets {
             let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let dl = a
                 .get("browser_download_url")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            let digest = a
+                .get("digest")
+                .and_then(|v| v.as_str())
+                .and_then(|d| d.strip_prefix("sha256:"))
+                .and_then(|h| validate_hex_sha256(h).ok());
             if !name.is_empty()
                 && is_allowed_github_release_url(dl)
                 && predicate(&name.to_ascii_lowercase())
             {
-                return Some((name.to_string(), dl.to_string()));
+                return Some((name.to_string(), dl.to_string(), digest));
             }
         }
         None
     };
+    let checksum_url = pick_asset(&|n| n == "sha256sum.txt" || n.ends_with("sha256sums") || n.ends_with("sha256sums.txt"))
+        .map(|(_, u, _)| u);
     let chosen = pick_asset(&|n| {
         n.starts_with("mihomo-windows-amd64-compatible-") && n.ends_with(".zip")
     })
@@ -1564,9 +1615,9 @@ pub fn parse_mihomo_release_json(
     .or_else(|| {
         pick_asset(&|n| n.starts_with("mihomo-windows-amd64-") && n.ends_with(".zip"))
     });
-    let (asset_name, download_url) = match chosen {
-        Some((n, u)) => (Some(n), Some(u)),
-        None => (None, None),
+    let (asset_name, download_url, asset_sha256) = match chosen {
+        Some((n, u, d)) => (Some(n), Some(u), d),
+        None => (None, None, None),
     };
     let is_alpha = channel.eq_ignore_ascii_case("alpha");
     let has_update = if is_alpha && latest_version.eq_ignore_ascii_case("Prerelease-Alpha") {
@@ -1582,12 +1633,708 @@ pub fn parse_mihomo_release_json(
         release_url,
         download_url,
         asset_name,
+        asset_sha256,
+        checksum_url,
         has_update,
         channel: if is_alpha {
             "alpha".to_string()
         } else {
             "stable".to_string()
         },
+    })
+}
+
+pub fn validate_hex_sha256(raw: &str) -> Result<String, String> {
+    let clean = raw.trim().to_ascii_lowercase();
+    if clean.len() != 64 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("SHA256 校验和必须为 64 位十六进制字符串".to_string());
+    }
+    Ok(clean)
+}
+
+pub fn parse_sha256sum_for_asset(text: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim().to_ascii_lowercase();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(fname) = parts.next() else { continue };
+        let clean_name = fname.trim_start_matches('*').to_ascii_lowercase();
+        if clean_name == target {
+            if let Ok(valid) = validate_hex_sha256(hash) {
+                return Some(valid);
+            }
+        }
+    }
+    None
+}
+
+/// Pure-Rust ZIP Central Directory pre-validator (zero external crate).
+/// Rejects path traversal, slashes, drive letters, symlinks, zip64 markers, multi-exe archives,
+/// and zip bombs exceeding `max_uncompressed_bytes`. Returns the single validated `.exe` entry name.
+pub fn inspect_zip_central_directory_single_exe(
+    zip_bytes: &[u8],
+    max_uncompressed_bytes: u64,
+) -> Result<String, String> {
+    const EOCD_SIG: u32 = 0x0605_4b50;
+    const CD_SIG: u32 = 0x0201_4b50;
+    if zip_bytes.len() < 22 {
+        return Err("ZIP 文件过短或已损坏".to_string());
+    }
+    let search_start = zip_bytes.len().saturating_sub(65_557);
+    let mut eocd_off: Option<usize> = None;
+    for i in (search_start..=zip_bytes.len() - 22).rev() {
+        let sig = u32::from_le_bytes([zip_bytes[i], zip_bytes[i + 1], zip_bytes[i + 2], zip_bytes[i + 3]]);
+        if sig == EOCD_SIG {
+            let eocd_comment_len = u16::from_le_bytes([zip_bytes[i + 20], zip_bytes[i + 21]]) as usize;
+            if i.saturating_add(22).saturating_add(eocd_comment_len) == zip_bytes.len() {
+                eocd_off = Some(i);
+                break;
+            }
+        }
+    }
+    let Some(eocd) = eocd_off else {
+        return Err("ZIP 缺少有效的 EOCD 中央目录结束标记".to_string());
+    };
+    let disk_number = u16::from_le_bytes([zip_bytes[eocd + 4], zip_bytes[eocd + 5]]);
+    let cd_disk = u16::from_le_bytes([zip_bytes[eocd + 6], zip_bytes[eocd + 7]]);
+    let entries_on_disk = u16::from_le_bytes([zip_bytes[eocd + 8], zip_bytes[eocd + 9]]) as usize;
+    let total_entries = u16::from_le_bytes([zip_bytes[eocd + 10], zip_bytes[eocd + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        zip_bytes[eocd + 12],
+        zip_bytes[eocd + 13],
+        zip_bytes[eocd + 14],
+        zip_bytes[eocd + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        zip_bytes[eocd + 16],
+        zip_bytes[eocd + 17],
+        zip_bytes[eocd + 18],
+        zip_bytes[eocd + 19],
+    ]) as usize;
+    if disk_number != 0 || cd_disk != 0 || entries_on_disk != total_entries {
+        return Err("不支持分卷 ZIP 压缩包".to_string());
+    }
+    if total_entries == 0 || total_entries == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF {
+        return Err("不支持空 ZIP 或 ZIP64 格式压缩包".to_string());
+    }
+    let cd_end = cd_offset
+        .checked_add(cd_size)
+        .filter(|&end| end <= eocd)
+        .ok_or_else(|| "ZIP 中央目录偏移越界".to_string())?;
+
+    let mut pos = cd_offset;
+    let mut total_uncompressed = 0u64;
+    let mut exe_entries: Vec<String> = Vec::new();
+    for _ in 0..total_entries {
+        if pos.saturating_add(46) > cd_end {
+            return Err("ZIP 中央目录条目截断".to_string());
+        }
+        let sig = u32::from_le_bytes([
+            zip_bytes[pos],
+            zip_bytes[pos + 1],
+            zip_bytes[pos + 2],
+            zip_bytes[pos + 3],
+        ]);
+        if sig != CD_SIG {
+            return Err("ZIP 中央目录签名无效".to_string());
+        }
+        let uncomp = u32::from_le_bytes([
+            zip_bytes[pos + 24],
+            zip_bytes[pos + 25],
+            zip_bytes[pos + 26],
+            zip_bytes[pos + 27],
+        ]) as u64;
+        if uncomp == 0xFFFF_FFFF {
+            return Err("拒绝解压含 ZIP64 条目的压缩包".to_string());
+        }
+        total_uncompressed = total_uncompressed
+            .checked_add(uncomp)
+            .ok_or_else(|| "ZIP 解压体积溢出".to_string())?;
+        if total_uncompressed > max_uncompressed_bytes {
+            return Err(format!("ZIP 解压总体积超过 {} MiB 安全上限", max_uncompressed_bytes / (1024 * 1024)));
+        }
+        let name_len = u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([zip_bytes[pos + 30], zip_bytes[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([zip_bytes[pos + 32], zip_bytes[pos + 33]]) as usize;
+        let ext_attrs = u32::from_le_bytes([
+            zip_bytes[pos + 38],
+            zip_bytes[pos + 39],
+            zip_bytes[pos + 40],
+            zip_bytes[pos + 41],
+        ]);
+        let unix_type = (ext_attrs >> 16) & 0o170000;
+        if unix_type == 0o120000 {
+            return Err("拒绝解压包含符号链接的 ZIP 条目".to_string());
+        }
+        let name_start = pos + 46;
+        let name_end = name_start.saturating_add(name_len);
+        if name_end > cd_end {
+            return Err("ZIP 文件名长度越界".to_string());
+        }
+        let name = std::str::from_utf8(&zip_bytes[name_start..name_end])
+            .map_err(|_| "ZIP 条目文件名非有效 UTF-8".to_string())?;
+        if name.contains("..")
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains(':')
+            || name.contains('\0')
+            || name.contains('*')
+            || name.contains('?')
+            || name.contains('[')
+            || name.contains(']')
+            || name.starts_with('-')
+        {
+            return Err(format!("ZIP 条目存在路径穿越或非法/通配符字符: {}", name));
+        }
+        if name.to_ascii_lowercase().ends_with(".exe") {
+            exe_entries.push(name.to_string());
+        }
+        pos = name_end.saturating_add(extra_len).saturating_add(comment_len);
+    }
+    if pos != cd_end {
+        return Err("ZIP 中央目录末尾存在多余字节".to_string());
+    }
+    if exe_entries.len() != 1 {
+        return Err(format!("ZIP 必须恰好包含 1 个根目录 .exe 文件（实际 {} 个）", exe_entries.len()));
+    }
+    Ok(exe_entries.remove(0))
+}
+
+fn inspect_zip_file_single_exe(zip_path: &Path, max_uncompressed_bytes: u64) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const EOCD_SIG: u32 = 0x0605_4b50;
+    let mut f = fs::File::open(zip_path).map_err(|e| format!("打开压缩包失败: {}", e))?;
+    let file_len = f.metadata().map_err(|e| format!("读取压缩包元数据失败: {}", e))?.len();
+    if file_len < 22 {
+        return Err("ZIP 文件过短或已损坏".to_string());
+    }
+    let tail_len = file_len.min(65_557);
+    f.seek(SeekFrom::Start(file_len - tail_len))
+        .map_err(|e| format!("定位 ZIP 尾部失败: {}", e))?;
+    let mut tail = vec![0u8; tail_len as usize];
+    f.read_exact(&mut tail).map_err(|e| format!("读取 ZIP 尾部失败: {}", e))?;
+
+    let mut eocd_in_tail: Option<usize> = None;
+    for i in (0..=tail.len() - 22).rev() {
+        let sig = u32::from_le_bytes([tail[i], tail[i + 1], tail[i + 2], tail[i + 3]]);
+        if sig == EOCD_SIG {
+            let comment_len = u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize;
+            if i.saturating_add(22).saturating_add(comment_len) == tail.len() {
+                eocd_in_tail = Some(i);
+                break;
+            }
+        }
+    }
+    let Some(ei) = eocd_in_tail else {
+        return Err("ZIP 缺少有效的 EOCD 中央目录结束标记".to_string());
+    };
+    let eocd_abs = (file_len - tail_len) + ei as u64;
+    let cd_size = u32::from_le_bytes([tail[ei + 12], tail[ei + 13], tail[ei + 14], tail[ei + 15]]) as u64;
+    let cd_offset = u32::from_le_bytes([tail[ei + 16], tail[ei + 17], tail[ei + 18], tail[ei + 19]]) as u64;
+    if cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF {
+        return Err("不支持 ZIP64 格式压缩包".to_string());
+    }
+    if cd_size > 16 * 1024 * 1024 {
+        return Err("ZIP 中央目录体积超过 16 MiB 上限".to_string());
+    }
+    if cd_offset.checked_add(cd_size).is_none_or(|end| end > eocd_abs) {
+        return Err("ZIP 中央目录偏移越界".to_string());
+    }
+    f.seek(SeekFrom::Start(cd_offset))
+        .map_err(|e| format!("定位 ZIP 中央目录失败: {}", e))?;
+    let mut synthetic = vec![0u8; cd_size as usize + (file_len - eocd_abs) as usize];
+    f.read_exact(&mut synthetic[..cd_size as usize])
+        .map_err(|e| format!("读取 ZIP 中央目录失败: {}", e))?;
+    let eocd_slice = &tail[ei..];
+    synthetic[cd_size as usize..].copy_from_slice(eocd_slice);
+    // Patch synthetic EOCD cd_offset to 0 so `inspect_zip_central_directory_single_exe` validates in-slice
+    let syn_eocd = cd_size as usize;
+    synthetic[syn_eocd + 16..syn_eocd + 20].copy_from_slice(&0u32.to_le_bytes());
+    inspect_zip_central_directory_single_exe(&synthetic, max_uncompressed_bytes)
+}
+
+fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<String, String> {
+    use std::io::Read;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 {} 失败: {}", label, e))?;
+    let stdout_handle = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.by_ref().take(64 * 1024).read_to_end(&mut buf);
+            let mut sink = [0u8; 4096];
+            while out.read(&mut sink).unwrap_or(0) > 0 {}
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut sink = [0u8; 4096];
+            while err.read(&mut sink).unwrap_or(0) > 0 {}
+        })
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdout_handle { let _ = h.join(); }
+                if let Some(h) = stderr_handle { let _ = h.join(); }
+                return Err(format!("{} 超时", label));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stdout_handle { let _ = h.join(); }
+                if let Some(h) = stderr_handle { let _ = h.join(); }
+                return Err(format!("等待 {} 失败: {}", label, e));
+            }
+        }
+    };
+    let out_bytes = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    if let Some(h) = stderr_handle { let _ = h.join(); }
+    if !status.success() {
+        return Err(format!("{} 返回异常状态: {}", label, status));
+    }
+    Ok(String::from_utf8_lossy(&out_bytes).into_owned())
+}
+
+fn build_github_client(timeout_secs: u64, proxy_port: Option<u16>) -> Result<Client, String> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 4 {
+            return attempt.error("重定向次数过多");
+        }
+        if is_allowed_github_release_url(attempt.url().as_str()) {
+            attempt.follow()
+        } else {
+            attempt.error("已阻止非 GitHub HTTPS 重定向")
+        }
+    });
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .redirect(redirect_policy)
+        .user_agent("SparkleX-Updater/1.0");
+    if let Some(port) = proxy_port {
+        if port < 1024 {
+            return Err("更新代理端口无效（需 >= 1024）".to_string());
+        }
+        let p = reqwest::Proxy::all(format!("http://127.0.0.1:{}", port))
+            .map_err(|e| format!("无效的更新代理端口: {}", e))?;
+        builder = builder.proxy(p);
+    } else {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| format!("初始化 HTTP 客户端失败: {}", e))
+}
+
+pub struct StagedMihomoUpdate {
+    _stage_dir: PathBuf,
+    pub staged_exe: PathBuf,
+    pub version_line: String,
+}
+
+impl Drop for StagedMihomoUpdate {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self._stage_dir);
+    }
+}
+
+pub fn verify_staged_mihomo_binary(base: &Path, staged_exe: &Path) -> Result<String, String> {
+    if crate::service_ipc::has_reparse_point_in_ancestry(staged_exe) {
+        return Err("拒绝安装包含符号链接或重解析点的内核文件".to_string());
+    }
+    let meta = fs::metadata(staged_exe).map_err(|e| format!("读取暂存内核元数据失败: {}", e))?;
+    if meta.len() > 128 * 1024 * 1024 {
+        return Err("解压后的内核文件超出 128 MiB 安全上限".to_string());
+    }
+    let mut header = [0u8; 2];
+    {
+        use std::io::Read;
+        let mut f = fs::File::open(staged_exe).map_err(|e| format!("打开暂存内核失败: {}", e))?;
+        f.read_exact(&mut header)
+            .map_err(|_| "下载的内核文件缺少有效 PE (MZ) 文件头".to_string())?;
+    }
+    if header[0] != b'M' || header[1] != b'Z' {
+        return Err("下载的内核文件缺少有效 PE (MZ) 文件头".to_string());
+    }
+
+    let mut vcmd = Command::new(staged_exe);
+    vcmd.arg("-v");
+    let ver_stdout = run_command_with_timeout(vcmd, Duration::from_secs(5), "新内核 -v 冒烟")?;
+    let version_line = ver_stdout
+        .lines()
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "verified".to_string());
+
+    let cfg_path = base.join("work").join("runtime-config.yaml");
+    if cfg_path.is_file() && !crate::service_ipc::has_reparse_point_in_ancestry(&cfg_path) {
+        let mut tcmd = Command::new(staged_exe);
+        tcmd.arg("-t").arg("-f").arg(&cfg_path);
+        let _ = run_command_with_timeout(tcmd, Duration::from_secs(10), "新内核 -t 校验当前配置")?;
+    }
+    Ok(version_line)
+}
+
+pub fn swap_staged_mihomo_binary(base: &Path, staged_exe: &Path) -> Result<(), String> {
+    if crate::service_ipc::has_reparse_point_in_ancestry(staged_exe) {
+        return Err("拒绝安装包含符号链接或重解析点的内核文件".to_string());
+    }
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("创建内核目录失败: {}", e))?;
+    if crate::service_ipc::has_reparse_point_in_ancestry(&bin_dir) {
+        return Err("内核目录包含符号链接或重解析点".to_string());
+    }
+    let target_exe = bin_dir.join("mihomo.exe");
+    let backup_exe = bin_dir.join("mihomo.exe.prev");
+    if crate::service_ipc::has_reparse_point_in_ancestry(&target_exe)
+        || crate::service_ipc::has_reparse_point_in_ancestry(&backup_exe)
+    {
+        return Err("目标内核路径包含符号链接或重解析点".to_string());
+    }
+    let had_existing = target_exe.is_file();
+    if had_existing {
+        let _ = fs::remove_file(&backup_exe);
+        fs::rename(&target_exe, &backup_exe)
+            .map_err(|e| format!("备份旧内核失败（请确认内核已停止）: {}", e))?;
+    }
+    if let Err(err) = fs::rename(staged_exe, &target_exe) {
+        if had_existing {
+            let _ = fs::rename(&backup_exe, &target_exe);
+        }
+        return Err(format!("替换内核文件失败，已回滚: {}", err));
+    }
+    Ok(())
+}
+
+pub fn install_verified_mihomo_binary(base: &Path, staged_exe: &Path) -> Result<String, String> {
+    let version_line = verify_staged_mihomo_binary(base, staged_exe)?;
+    swap_staged_mihomo_binary(base, staged_exe)?;
+    Ok(version_line)
+}
+
+async fn read_capped_response_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!("{} 超过大小安全上限", label));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| format!("读取 {} 失败", label))? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("{} 超过大小安全上限", label));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+async fn fetch_authoritative_mihomo_sha256(
+    client: &Client,
+    tag: &str,
+    asset_name: &str,
+    fallback_checksum_url: Option<&str>,
+) -> Result<String, String> {
+    const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_CHECKSUM_BYTES: usize = 256 * 1024;
+    let api_url = if tag.eq_ignore_ascii_case("Prerelease-Alpha") {
+        "https://api.github.com/repos/MetaCubeX/mihomo/releases/tags/Prerelease-Alpha".to_string()
+    } else {
+        format!(
+            "https://api.github.com/repos/MetaCubeX/mihomo/releases/tags/{}",
+            url::form_urlencoded::byte_serialize(tag.as_bytes()).collect::<String>()
+        )
+    };
+    if let Ok(resp) = client
+        .get(&api_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = read_capped_response_bytes(resp, MAX_RELEASE_JSON_BYTES, "Release 元数据").await {
+                if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) {
+                    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+                        for a in assets {
+                            let n = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            if n == asset_name {
+                                if let Some(valid) = a
+                                    .get("digest")
+                                    .and_then(|v| v.as_str())
+                                    .and_then(|d| d.strip_prefix("sha256:"))
+                                    .and_then(|h| validate_hex_sha256(h).ok())
+                                {
+                                    return Ok(valid);
+                                }
+                            }
+                        }
+                        if let Some(cs_url) = assets.iter().find_map(|a| {
+                            let n = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+                            let dl = a.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
+                            if (n == "sha256sum.txt" || n.ends_with("sha256sums") || n.ends_with("sha256sums.txt"))
+                                && parse_github_release_download_url(dl, "MetaCubeX/mihomo").is_ok()
+                            {
+                                Some(dl.to_string())
+                            } else {
+                                None
+                            }
+                        }) {
+                            let cs_resp = client
+                                .get(&cs_url)
+                                .send()
+                                .await
+                                .map_err(|_| "下载官方 SHA256 校验文件失败".to_string())?;
+                            if cs_resp.status().is_success() {
+                                let cs_buf = read_capped_response_bytes(cs_resp, MAX_CHECKSUM_BYTES, "SHA256 校验文件").await?;
+                                let cs_txt = String::from_utf8_lossy(&cs_buf);
+                                if let Some(found) = parse_sha256sum_for_asset(&cs_txt, asset_name) {
+                                    return Ok(found);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(cs_url) = fallback_checksum_url.filter(|s| !s.trim().is_empty()) else {
+        return Err("未能从 GitHub 官方 Release 获取可信 SHA256 校验和".to_string());
+    };
+    let (cs_tag, _) = parse_github_release_download_url(cs_url, "MetaCubeX/mihomo")?;
+    if cs_tag != tag {
+        return Err("SHA256 校验文件与内核版本标签不一致".to_string());
+    }
+    let cs_resp = client
+        .get(cs_url)
+        .send()
+        .await
+        .map_err(|_| "下载 SHA256 校验文件失败".to_string())?;
+    if !cs_resp.status().is_success() {
+        return Err(format!("下载 SHA256 校验文件返回状态 {}", cs_resp.status()));
+    }
+    let cs_buf = read_capped_response_bytes(cs_resp, MAX_CHECKSUM_BYTES, "SHA256 校验文件").await?;
+    let cs_txt = String::from_utf8_lossy(&cs_buf);
+    parse_sha256sum_for_asset(&cs_txt, asset_name)
+        .ok_or_else(|| format!("校验文件中未找到 {} 的 SHA256 记录", asset_name))
+}
+
+pub async fn stage_and_verify_mihomo(
+    base: &Path,
+    download_url: &str,
+    asset_name: &str,
+    expected_sha256: Option<&str>,
+    checksum_url: Option<&str>,
+    proxy_port: Option<u16>,
+) -> Result<StagedMihomoUpdate, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
+
+    if !asset_name.to_ascii_lowercase().ends_with(".zip")
+        || asset_name.contains('/')
+        || asset_name.contains('\\')
+        || asset_name.contains("..")
+        || asset_name.contains('\0')
+        || asset_name.contains('*')
+        || asset_name.contains('?')
+        || asset_name.contains('[')
+        || asset_name.contains(']')
+        || asset_name.starts_with('-')
+    {
+        return Err("仅允许从官方 Release 下载合法的 .zip 内核压缩包".to_string());
+    }
+    let (tag, url_file) = parse_github_release_download_url(download_url, "MetaCubeX/mihomo")?;
+    if url_file != asset_name {
+        return Err("下载地址文件名与目标资产名称不一致".to_string());
+    }
+    let caller_hash = match expected_sha256.filter(|s| !s.trim().is_empty()) {
+        Some(h) => Some(validate_hex_sha256(h)?),
+        None => None,
+    };
+    let client = build_github_client(120, proxy_port)?;
+    let want_hash = fetch_authoritative_mihomo_sha256(&client, &tag, asset_name, checksum_url).await?;
+    if let Some(ch) = caller_hash {
+        if ch != want_hash {
+            return Err("请求附带的 SHA256 与 GitHub 官方 Release 摘要不一致".to_string());
+        }
+    }
+
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("创建内核目录失败: {}", e))?;
+    if crate::service_ipc::has_reparse_point_in_ancestry(&bin_dir) {
+        return Err("内核目录包含符号链接或重解析点".to_string());
+    }
+    let stage_dir = bin_dir.join(format!(".staging-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir_all(&stage_dir).map_err(|e| format!("创建暂存目录失败: {}", e))?;
+    struct StageCleanup(Option<PathBuf>);
+    impl Drop for StageCleanup {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.take() {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+    let mut cleanup = StageCleanup(Some(stage_dir.clone()));
+
+    let dl_path = stage_dir.join("download.zip");
+    let mut dl_file = fs::File::create(&dl_path).map_err(|e| format!("创建暂存文件失败: {}", e))?;
+
+    let mut resp = client
+        .get(download_url)
+        .send()
+        .await
+        .map_err(|_| "下载 Mihomo 内核失败".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("下载 Mihomo 内核返回状态 {}", resp.status()));
+    }
+    if let Some(cl) = resp.content_length() {
+        if cl > MAX_DOWNLOAD_BYTES {
+            return Err("下载文件超过 128 MiB 安全上限".to_string());
+        }
+    }
+    let mut hasher = Sha256::new();
+    let mut written = 0u64;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| "流式读取 Mihomo 内核失败".to_string())?
+    {
+        written = written.saturating_add(chunk.len() as u64);
+        if written > MAX_DOWNLOAD_BYTES {
+            return Err("下载文件超过 128 MiB 安全上限".to_string());
+        }
+        hasher.update(&chunk);
+        dl_file
+            .write_all(&chunk)
+            .map_err(|e| format!("写入暂存文件失败: {}", e))?;
+    }
+    dl_file.flush().map_err(|e| format!("刷新暂存文件失败: {}", e))?;
+    drop(dl_file);
+
+    let got_hash: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    if got_hash != want_hash {
+        return Err(format!(
+            "SHA256 校验不匹配，已放弃安装（期望 {}，实际 {}）",
+            want_hash, got_hash
+        ));
+    }
+
+    let entry_name = inspect_zip_file_single_exe(&dl_path, MAX_DOWNLOAD_BYTES)?;
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let tar_bin = PathBuf::from(sys_root).join("System32").join("tar.exe");
+    let mut tcmd = Command::new(tar_bin);
+    tcmd.arg("-xf")
+        .arg(&dl_path)
+        .arg("-C")
+        .arg(&stage_dir)
+        .arg("--")
+        .arg(&entry_name);
+    let _ = run_command_with_timeout(tcmd, Duration::from_secs(30), "tar.exe 解压内核")?;
+
+    let staged_exe = stage_dir.join(&entry_name);
+    let version_line = verify_staged_mihomo_binary(base, &staged_exe)?;
+    let owned_dir = cleanup.0.take().unwrap_or(stage_dir);
+    Ok(StagedMihomoUpdate {
+        _stage_dir: owned_dir,
+        staged_exe,
+        version_line,
+    })
+}
+
+pub async fn download_and_verify_mihomo(
+    base: &Path,
+    download_url: &str,
+    asset_name: &str,
+    expected_sha256: Option<&str>,
+    checksum_url: Option<&str>,
+    proxy_port: Option<u16>,
+) -> Result<String, String> {
+    let staged = stage_and_verify_mihomo(
+        base,
+        download_url,
+        asset_name,
+        expected_sha256,
+        checksum_url,
+        proxy_port,
+    )
+    .await?;
+    swap_staged_mihomo_binary(base, &staged.staged_exe)?;
+    Ok(staged.version_line.clone())
+}
+
+pub async fn check_latest_app_release(
+    current_version: &str,
+    proxy_port: Option<u16>,
+) -> Result<CoreReleaseCheck, String> {
+    const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
+    let client = build_github_client(10, proxy_port)?;
+    let resp = client
+        .get("https://api.github.com/repos/shiranzby/SparkleX/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|_| "检查 SparkleX 应用更新失败".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub Releases API 返回状态 {}", resp.status()));
+    }
+    let body = read_capped_response_bytes(resp, MAX_RELEASE_JSON_BYTES, "应用更新响应体").await?;
+    let json: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| "解析应用更新响应 JSON 失败".to_string())?;
+    let latest_version = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "应用 Release 响应缺少 tag_name".to_string())?
+        .to_string();
+    let release_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| is_allowed_github_release_url(s))
+        .unwrap_or("https://github.com/shiranzby/SparkleX/releases")
+        .to_string();
+    let published_at = json
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    Ok(CoreReleaseCheck {
+        current_version: Some(current_version.to_string()),
+        latest_version: latest_version.clone(),
+        published_at,
+        release_url,
+        download_url: None,
+        asset_name: None,
+        asset_sha256: None,
+        checksum_url: None,
+        has_update: compare_semver_newer(Some(current_version), &latest_version),
+        channel: "stable".to_string(),
     })
 }
 
@@ -2556,5 +3303,82 @@ mod tests {
         assert_eq!(parsed.answers[0].rtype, "A");
         assert_eq!(parsed.answers[1].rtype, "AAAA");
         assert_eq!(parsed.elapsed_ms, 14);
+    }
+
+    #[test]
+    fn updater_validates_sha256_zip_central_directory_and_rejects_bad_urls() {
+        let valid_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(validate_hex_sha256(valid_hash).unwrap(), valid_hash);
+        assert!(validate_hex_sha256("short").is_err());
+        assert!(validate_hex_sha256(&"z".repeat(64)).is_err());
+
+        let cs = format!("{} *mihomo-windows.zip\n", valid_hash);
+        assert_eq!(
+            parse_sha256sum_for_asset(&cs, "mihomo-windows.zip").as_deref(),
+            Some(valid_hash)
+        );
+        assert!(parse_sha256sum_for_asset(&cs, "other.zip").is_none());
+
+        assert!(!is_allowed_github_release_url("http://github.com/a/b.zip"));
+        assert!(!is_allowed_github_release_url("https://evil.example.test/a.zip"));
+        assert!(is_allowed_github_release_url("https://objects.githubusercontent.com/a.zip"));
+        assert_eq!(
+            parse_github_release_download_url(
+                "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.10/mihomo-windows-amd64.zip",
+                "MetaCubeX/mihomo"
+            )
+            .unwrap(),
+            ("v1.19.10".to_string(), "mihomo-windows-amd64.zip".to_string())
+        );
+        assert!(parse_github_release_download_url(
+            "https://github.com/evil/mihomo/releases/download/v1.0.0/mihomo.zip",
+            "MetaCubeX/mihomo"
+        )
+        .is_err());
+
+        // Minimal synthetic ZIP Central Directory helper
+        let build_zip = |name: &str, uncomp_size: u32, unix_mode: u32| -> Vec<u8> {
+            let mut buf = Vec::new();
+            let cd_off = 0u32;
+            buf.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            buf.extend_from_slice(&[0u8; 20]);
+            buf.extend_from_slice(&uncomp_size.to_le_bytes());
+            buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes()); // extra
+            buf.extend_from_slice(&0u16.to_le_bytes()); // comment
+            buf.extend_from_slice(&0u16.to_le_bytes()); // disk
+            buf.extend_from_slice(&0u16.to_le_bytes()); // int attrs
+            buf.extend_from_slice(&(unix_mode << 16).to_le_bytes()); // ext attrs
+            buf.extend_from_slice(&0u32.to_le_bytes()); // local header off
+            buf.extend_from_slice(name.as_bytes());
+            let cd_size = buf.len() as u32;
+            buf.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes());
+            buf.extend_from_slice(&1u16.to_le_bytes());
+            buf.extend_from_slice(&1u16.to_le_bytes());
+            buf.extend_from_slice(&cd_size.to_le_bytes());
+            buf.extend_from_slice(&cd_off.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes());
+            buf
+        };
+
+        assert_eq!(
+            inspect_zip_central_directory_single_exe(&build_zip("mihomo.exe", 1024, 0o100755), 1024 * 1024).unwrap(),
+            "mihomo.exe"
+        );
+        assert!(inspect_zip_central_directory_single_exe(&build_zip("../evil.exe", 1024, 0o100755), 1024 * 1024).is_err());
+        assert!(inspect_zip_central_directory_single_exe(&build_zip("wild*.exe", 1024, 0o100755), 1024 * 1024).is_err());
+        assert!(inspect_zip_central_directory_single_exe(&build_zip("link.exe", 1024, 0o120777), 1024 * 1024).is_err());
+        assert!(inspect_zip_central_directory_single_exe(&build_zip("bomb.exe", 2 * 1024 * 1024, 0o100755), 1024 * 1024).is_err());
+        assert!(inspect_zip_central_directory_single_exe(&build_zip("notes.txt", 100, 0o100644), 1024 * 1024).is_err());
+
+        // Non-PE staging file must be rejected cleanly before touching existing binary
+        let tmp = std::env::temp_dir().join(format!("sparklex-upd-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(tmp.join("bin")).unwrap();
+        let _g = TempDirGuard(tmp.clone());
+        let bad_bin = tmp.join("bad.exe");
+        fs::write(&bad_bin, b"not-pe").unwrap();
+        assert!(install_verified_mihomo_binary(&tmp, &bad_bin).is_err());
     }
 }

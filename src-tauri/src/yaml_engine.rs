@@ -2622,18 +2622,18 @@ pub struct RuleMatchResult {
     pub skipped_dynamic_rules: usize,
 }
 
-/// Iterative glob matcher supporting `*` and `?` (ASCII case-insensitive, zero ReDoS).
+/// Iterative glob matcher supporting `*` and `?` (Unicode-safe lowercase, zero ReDoS).
 fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
-    let p: Vec<u8> = pattern.to_ascii_lowercase().into_bytes();
-    let t: Vec<u8> = text.to_ascii_lowercase().into_bytes();
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
     let (mut pi, mut ti) = (0usize, 0usize);
     let mut star_idx: Option<usize> = None;
     let mut match_ti = 0usize;
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
             pi += 1;
             ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
+        } else if pi < p.len() && p[pi] == '*' {
             star_idx = Some(pi);
             match_ti = ti;
             pi += 1;
@@ -2645,7 +2645,7 @@ fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == b'*' {
+    while pi < p.len() && p[pi] == '*' {
         pi += 1;
     }
     pi == p.len()
@@ -2749,9 +2749,12 @@ pub fn simulate_rule_match(raw_yaml: &str, query: &RuleMatchQuery) -> Result<Rul
                 .as_deref()
                 .filter(|h| !payload.is_empty() && wildcard_match_ci(payload, h))
                 .map(|h| format!("域名 {} 匹配通配符 {}", h, payload)),
-            "IP-CIDR" | "IP-CIDR6" => ip_addr
-                .filter(|addr| ip_matches_cidr(*addr, payload))
-                .map(|addr| format!("IP {} 落入网段 {}", addr, payload)),
+            "IP-CIDR" => ip_addr
+                .filter(|addr| addr.is_ipv4() && ip_matches_cidr(*addr, payload))
+                .map(|addr| format!("IPv4 {} 落入网段 {}", addr, payload)),
+            "IP-CIDR6" => ip_addr
+                .filter(|addr| addr.is_ipv6() && ip_matches_cidr(*addr, payload))
+                .map(|addr| format!("IPv6 {} 落入网段 {}", addr, payload)),
             "PROCESS-NAME" => proc_name
                 .as_deref()
                 .filter(|pn| pn.eq_ignore_ascii_case(payload))
@@ -2776,7 +2779,21 @@ pub fn simulate_rule_match(raw_yaml: &str, query: &RuleMatchQuery) -> Result<Rul
                 ok.then(|| format!("目标端口 {} 匹配 DST-PORT,{}", port, payload))
             }),
             "MATCH" => Some("命中兜底规则 MATCH".to_string()),
-            "RULE-SET" | "GEOIP" | "GEOSITE" | "DOMAIN-REGEX" | "PROCESS-PATH-REGEX" | "PROCESS-NAME-REGEX" => {
+            "RULE-SET"
+            | "GEOIP"
+            | "GEOSITE"
+            | "DOMAIN-REGEX"
+            | "PROCESS-PATH-REGEX"
+            | "PROCESS-NAME-REGEX"
+            | "AND"
+            | "OR"
+            | "NOT"
+            | "SUB-RULE"
+            | "IP-ASN"
+            | "SRC-IP-CIDR"
+            | "SRC-PORT"
+            | "NETWORK"
+            | "IP-SUFFIX" => {
                 skipped_dynamic += 1;
                 None
             }

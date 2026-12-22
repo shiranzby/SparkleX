@@ -333,7 +333,15 @@ export function Layout({ children }: { children: ReactNode }) {
       attributes: true,
       attributeFilter: ['data-theme', 'data-mode']
     })
+    const handleExternalTheme = (ev: Event) => {
+      const next = (ev as CustomEvent<string>).detail
+      if (next === 'light' || next === 'dark') {
+        void ctrl.setTheme(next)
+      }
+    }
+    window.addEventListener('sparklex:set-theme', handleExternalTheme)
     return () => {
+      window.removeEventListener('sparklex:set-theme', handleExternalTheme)
       observer?.disconnect()
       ctrl.destroy()
       themeCtrlRef.current = null
@@ -374,15 +382,18 @@ export function Layout({ children }: { children: ReactNode }) {
       group: '页面',
       label: item.label,
       keywords: item.id,
+      hint: item.id === 'settings' ? 'Ctrl+,' : undefined,
       run: () => setPage(item.id)
     }))
     const mixedPort = settings?.mixedPort ?? 17890
+    const curMode = settings?.proxyMode ?? 'rule'
     const modeActions: CommandPaletteAction[] = [
       {
         id: 'mode-rule',
         group: '模式',
         label: '切换代理模式：规则',
         keywords: 'rule 规则',
+        hint: curMode === 'rule' ? '当前' : undefined,
         run: async () => {
           const cur = useAppStore.getState().settings
           if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'rule' })
@@ -394,6 +405,7 @@ export function Layout({ children }: { children: ReactNode }) {
         group: '模式',
         label: '切换代理模式：全局',
         keywords: 'global 全局',
+        hint: curMode === 'global' ? '当前' : undefined,
         run: async () => {
           const cur = useAppStore.getState().settings
           if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'global' })
@@ -405,6 +417,7 @@ export function Layout({ children }: { children: ReactNode }) {
         group: '模式',
         label: '切换代理模式：直连',
         keywords: 'direct 直连',
+        hint: curMode === 'direct' ? '当前' : undefined,
         run: async () => {
           const cur = useAppStore.getState().settings
           if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'direct' })
@@ -419,14 +432,18 @@ export function Layout({ children }: { children: ReactNode }) {
         label: coreStatus?.running ? '停止托管 Mihomo 内核' : '启动托管 Mihomo 内核',
         keywords: 'core start stop mihomo 内核',
         run: async () => {
-          if (coreStatus?.running) {
-            await api.stopCore()
-            notify('ok', '已停止内核')
-          } else {
-            await api.startCore()
-            notify('ok', '已启动内核')
+          try {
+            if (coreStatus?.running) {
+              await api.stopCore()
+              notify('ok', '已停止内核')
+            } else {
+              await api.startCore()
+              notify('ok', '已启动内核')
+            }
+            await useAppStore.getState().refreshCore()
+          } catch (e) {
+            notify('err', String(e))
           }
-          await useAppStore.getState().refreshCore()
         }
       },
       {

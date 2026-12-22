@@ -675,6 +675,8 @@ pub fn run() {
             commands::query_mihomo_dns_cmd,
             commands::get_url_scheme_status_cmd,
             commands::set_url_scheme_enabled_cmd,
+            commands::download_and_verify_mihomo_cmd,
+            commands::check_app_release_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {

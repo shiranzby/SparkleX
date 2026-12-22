@@ -2201,6 +2201,76 @@ pub fn set_url_scheme_enabled_cmd(enabled: bool) -> Result<crate::url_scheme::Ur
 }
 
 #[tauri::command]
+pub async fn download_and_verify_mihomo_cmd(
+    download_url: String,
+    asset_name: String,
+    expected_sha256: Option<String>,
+    checksum_url: Option<String>,
+    use_proxy: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let base = app_data_dir();
+    let initial_settings = load_settings(&base);
+    let proxy_port = if use_proxy {
+        Some(initial_settings.mixed_port)
+    } else {
+        None
+    };
+
+    // Stage, verify authoritative SHA256, inspect ZIP, and run PE/-v/-t smoke checks
+    // BEFORE stopping the live core (keeps `use_proxy` alive and avoids downtime on failure).
+    let staged = crate::mihomo::stage_and_verify_mihomo(
+        &base,
+        &download_url,
+        &asset_name,
+        expected_sha256.as_deref(),
+        checksum_url.as_deref(),
+        proxy_port,
+    )
+    .await?;
+
+    let _tx = state.tx_lock.lock().await;
+    let mut settings = load_settings(&base);
+    let was_running = state.mihomo.status(&base, &settings).running;
+    if was_running {
+        stop_core_unlocked(&base, &state).await?;
+    }
+    if let Err(err) = crate::mihomo::swap_staged_mihomo_binary(&base, &staged.staged_exe) {
+        if was_running {
+            let _ = start_core_unlocked(&base, &state).await;
+        }
+        return Err(err);
+    }
+    let cleared_custom_path = settings
+        .mihomo_path
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if cleared_custom_path {
+        settings.mihomo_path = None;
+        save_settings(&base, &settings)?;
+    }
+    if was_running {
+        start_core_unlocked(&base, &state)
+            .await
+            .map_err(|e| format!("内核已更新至 {}，但重启失败: {}", staged.version_line, e))?;
+    }
+    if cleared_custom_path {
+        Ok(format!("{}（已切换至托管路径）", staged.version_line))
+    } else {
+        Ok(staged.version_line.clone())
+    }
+}
+
+#[tauri::command]
+pub async fn check_app_release_cmd(use_proxy: bool) -> Result<CoreReleaseCheck, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let proxy_port = if use_proxy { Some(settings.mixed_port) } else { None };
+    crate::mihomo::check_latest_app_release(env!("CARGO_PKG_VERSION"), proxy_port).await
+}
+
+#[tauri::command]
 pub fn get_font_inventory_cmd() -> FontInventory {
     let base = app_data_dir();
     let _ = ensure_dirs(&base);
@@ -3255,8 +3325,7 @@ async fn replay_saved_group_selections(
     }
 }
 
-pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
-    let _tx = state.tx_lock.lock().await;
+async fn start_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
     let settings = load_settings(base);
     let was_running = state.mihomo.status(base, &settings).running;
     let apply_res = match apply_current_state_opts_unlocked(base, state, true).await {
@@ -3298,6 +3367,11 @@ pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStat
     Ok(state.mihomo.status(base, &settings))
 }
 
+pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
+    let _tx = state.tx_lock.lock().await;
+    start_core_unlocked(base, state).await
+}
+
 #[tauri::command]
 pub async fn start_core_cmd(
     app: tauri::AppHandle,
@@ -3310,8 +3384,7 @@ pub async fn start_core_cmd(
     Ok(status)
 }
 
-pub async fn stop_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
-    let _tx = state.tx_lock.lock().await;
+async fn stop_core_unlocked(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
     let settings = load_settings(base);
     let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, false);
     state.pac_server.stop();
@@ -3321,6 +3394,11 @@ pub async fn stop_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatu
     state.rate_limiter.stop_all();
     state.mihomo.stop()?;
     Ok(state.mihomo.status(base, &settings))
+}
+
+pub async fn stop_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStatus, String> {
+    let _tx = state.tx_lock.lock().await;
+    stop_core_unlocked(base, state).await
 }
 
 #[tauri::command]

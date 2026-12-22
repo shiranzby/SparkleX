@@ -54,6 +54,56 @@ export function formatConnectionsCsv(rows: ConnectionsCsvRow[]): string {
   return lines.join('\r\n')
 }
 
+function hasNestedQuantifierReDoS(pattern: string): boolean {
+  let groupHasQuantifier = false
+  const stack: boolean[] = []
+  let inClass = false
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]
+    if (ch === '\\') {
+      // Backreference with quantifier can also trigger exponential backtracking
+      if (i + 1 < pattern.length && /[1-9]/.test(pattern[i + 1])) {
+        const next = pattern[i + 2]
+        if (next === '+' || next === '*' || next === '{') return true
+      }
+      i++
+      continue
+    }
+    if (ch === '[') {
+      inClass = true
+      continue
+    }
+    if (ch === ']' && inClass) {
+      inClass = false
+      continue
+    }
+    if (inClass) continue
+    if (ch === '(') {
+      stack.push(groupHasQuantifier)
+      groupHasQuantifier = false
+      continue
+    }
+    if (ch === ')') {
+      const innerHadQuant: boolean = groupHasQuantifier
+      const prev: boolean = stack.pop() ?? false
+      const next = pattern[i + 1]
+      const groupQuantified: boolean = next === '+' || next === '*' || next === '{'
+      if (innerHadQuant && groupQuantified) return true
+      groupHasQuantifier = prev || innerHadQuant || groupQuantified
+      continue
+    }
+    if (ch === '+' || ch === '*') {
+      groupHasQuantifier = true
+    } else if (ch === '{') {
+      const close = pattern.indexOf('}', i + 1)
+      if (close > i && /^\{\d+,?\d*\}/.test(pattern.slice(i, close + 1))) {
+        groupHasQuantifier = true
+      }
+    }
+  }
+  return false
+}
+
 export function safeCompileRegex(
   pattern: string,
   maxLen = 128,
@@ -63,6 +113,9 @@ export function safeCompileRegex(
   if (!clean) return { regex: null, error: null }
   if (clean.length > maxLen) {
     return { regex: null, error: `正则表达式长度不能超过 ${maxLen} 字符` }
+  }
+  if (hasNestedQuantifierReDoS(clean)) {
+    return { regex: null, error: '正则表达式包含嵌套量词或高回溯风险，已拒绝编译' }
   }
   try {
     return { regex: new RegExp(clean, flags), error: null }
@@ -96,12 +149,19 @@ export function loadNodeTagRules(): NodeTagRule[] {
     for (const item of parsed) {
       if (out.length >= MAX_NODE_TAG_RULES) break
       if (!item || typeof item !== 'object') continue
-      const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `tag-${out.length}`
+      const id =
+        typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim().slice(0, 64)
+          : `tag-${out.length}`
       const label =
         typeof item.label === 'string' ? item.label.trim().slice(0, MAX_NODE_TAG_LABEL) : ''
-      const pattern =
-        typeof item.pattern === 'string' ? item.pattern.trim().slice(0, MAX_NODE_TAG_PATTERN) : ''
-      if (label && pattern && safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN).regex) {
+      const pattern = typeof item.pattern === 'string' ? item.pattern.trim() : ''
+      if (
+        label &&
+        pattern &&
+        pattern.length <= MAX_NODE_TAG_PATTERN &&
+        safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN).regex
+      ) {
         out.push({ id, label, pattern })
       }
     }

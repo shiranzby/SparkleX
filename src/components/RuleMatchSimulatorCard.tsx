@@ -39,6 +39,7 @@ export function RuleMatchSimulatorCard() {
       setResult(res)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+      setResult(null)
     } finally {
       setBusy(false)
     }
@@ -140,7 +141,7 @@ export function RuleMatchSimulatorCard() {
             )}
             {result.skippedDynamicRules > 0 && (
               <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--amber-bg)] text-[var(--amber-ink)]">
-                跳过动态规则 {result.skippedDynamicRules} 条（RULE-SET/GEOIP/GEOSITE/DOMAIN-REGEX）
+                跳过动态/复合规则 {result.skippedDynamicRules} 条（RULE-SET/GEOIP/GEOSITE/REGEX/逻辑或扩展规则）
               </span>
             )}
           </div>

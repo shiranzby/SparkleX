@@ -2408,6 +2408,44 @@ export const api = {
     mockUrlSchemeStatus.mihomoRegistered = enabled
     mockUrlSchemeStatus.registeredExe = enabled ? `"${mockUrlSchemeStatus.currentExe}" "%1"` : null
     return { ...mockUrlSchemeStatus }
+  },
+
+  async downloadAndVerifyMihomo(params: {
+    downloadUrl: string
+    assetName: string
+    expectedSha256?: string | null
+    checksumUrl?: string | null
+    useProxy: boolean
+  }): Promise<string> {
+    if (isTauriEnv()) {
+      return tauriInvoke('download_and_verify_mihomo_cmd', {
+        downloadUrl: params.downloadUrl,
+        assetName: params.assetName,
+        expectedSha256: params.expectedSha256 ?? null,
+        checksumUrl: params.checksumUrl ?? null,
+        useProxy: params.useProxy
+      })
+    }
+    if (!params.downloadUrl.startsWith('https://')) {
+      throw new Error('仅允许 HTTPS GitHub 地址下载内核')
+    }
+    return 'Mihomo Meta v1.19.35 (mock verified)'
+  },
+
+  async checkAppRelease(useProxy: boolean): Promise<CoreReleaseCheck> {
+    if (isTauriEnv()) return tauriInvoke('check_app_release_cmd', { useProxy })
+    return {
+      currentVersion: '0.8.0',
+      latestVersion: 'v0.8.0',
+      publishedAt: '2026-12-22T00:00:00Z',
+      releaseUrl: 'https://github.com/shiranzby/SparkleX/releases',
+      downloadUrl: null,
+      assetName: null,
+      assetSha256: null,
+      checksumUrl: null,
+      hasUpdate: false,
+      channel: 'stable'
+    }
   }
 }
 

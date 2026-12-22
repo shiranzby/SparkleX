@@ -413,7 +413,7 @@ export function LogsPage() {
                   : ''
               }`}
             >
-              {autoScrollLock ? '滚动已锁定' : '跟随最新'}
+              锁定滚动
             </button>
 
             <button
@@ -453,9 +453,10 @@ export function LogsPage() {
             <button
               type="button"
               data-testid="logs-regex-toggle"
+              aria-label="切换正则表达式过滤"
               aria-pressed={regexMode}
               onClick={() => setRegexMode((v) => !v)}
-              className={`sx-btn-sm text-xs font-mono shrink-0 ${
+              className={`sx-btn text-xs font-mono shrink-0 ${
                 regexMode
                   ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
                   : ''
