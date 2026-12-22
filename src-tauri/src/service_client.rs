@@ -164,16 +164,29 @@ pub fn install_or_uninstall_service_if_live_app_dir(base: &Path, install: bool) 
         let candidate_app = exe_dir.join("sparklex-service.exe");
         let candidate_staged = service_program_data_dir().join("sparklex-service.exe");
         let svc_bin = if install {
+            if has_reparse_point_in_ancestry(&candidate_app) {
+                return Err("拒绝执行包含符号链接或重解析点的服务可执行文件".to_string());
+            }
             candidate_app
-        } else if candidate_staged.is_file() {
-            candidate_staged
         } else {
-            candidate_app
+            let staged_has_reparse = has_reparse_point_in_ancestry(&candidate_staged);
+            let staged_meta = if staged_has_reparse {
+                return Err("拒绝执行包含符号链接或重解析点的已安装服务可执行文件".to_string());
+            } else {
+                std::fs::symlink_metadata(&candidate_staged).ok()
+            };
+            match staged_meta {
+                Some(m) if m.file_type().is_file() => candidate_staged,
+                Some(_) => {
+                    return Err("已安装服务路径不是常规文件，已拒绝回退执行".to_string());
+                }
+                None => candidate_app,
+            }
         };
         if has_reparse_point_in_ancestry(&svc_bin) {
             return Err("拒绝执行包含符号链接或重解析点的服务可执行文件".to_string());
         }
-        if !svc_bin.is_file() {
+        if !std::fs::symlink_metadata(&svc_bin).is_ok_and(|m| m.file_type().is_file()) {
             return Err(format!(
                 "未找到服务可执行文件：{}（请先构建完整发行包）",
                 svc_bin.display()

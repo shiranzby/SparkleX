@@ -310,13 +310,32 @@ mod scm {
         if has_reparse_point_in_ancestry(&dst_exe) {
             return Err("目标服务二进制包含非法重解析点".to_string());
         }
-        let same_exe = cur_exe
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&dst_exe.to_string_lossy());
+        let strip_v = |p: &std::path::Path| {
+            let s = p.to_string_lossy();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
+        let cur_cmp = fs::canonicalize(&cur_exe)
+            .map(|p| strip_v(&p))
+            .unwrap_or_else(|_| strip_v(&cur_exe));
+        let dst_cmp = fs::canonicalize(&dst_exe)
+            .map(|p| strip_v(&p))
+            .unwrap_or_else(|_| strip_v(&dst_exe));
+        let same_exe = cur_cmp.eq_ignore_ascii_case(&dst_cmp);
         if dst_exe.exists() {
+            sparklex_lib::service_ipc::reject_hardlinks(&dst_exe)?;
             apply_admin_only_dacl(&dst_exe)?;
         }
         if !same_exe {
+            // Stage copy with admin-only DACL BEFORE stopping the old service so partial failure never corrupts dst_exe.
+            let tmp_exe = base.join(format!("sparklex-service.new-{}.exe", uuid::Uuid::new_v4().simple()));
+            if let Err(e) = fs::copy(&cur_exe, &tmp_exe) {
+                let _ = fs::remove_file(&tmp_exe);
+                return Err(format!("暂存服务二进制失败: {}", e));
+            }
+            if let Err(e) = apply_admin_only_dacl(&tmp_exe) {
+                let _ = fs::remove_file(&tmp_exe);
+                return Err(e);
+            }
             if let Ok(scm_stop) =
                 unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), windows::Win32::System::Services::SC_MANAGER_CONNECT) }
             {
@@ -324,14 +343,24 @@ mod scm {
                 if let Ok(svc_stop) = unsafe { OpenServiceW(scm_stop, PCWSTR(nw.as_ptr()), SERVICE_ALL_ACCESS) } {
                     let mut st = SERVICE_STATUS::default();
                     let _ = unsafe { ControlService(svc_stop, SERVICE_CONTROL_STOP, &mut st) };
-                    let _ = unsafe { wait_for_state(svc_stop, SERVICE_STOPPED, Duration::from_secs(5)) };
+                    let stopped = unsafe { wait_for_state(svc_stop, SERVICE_STOPPED, Duration::from_secs(8)) };
                     let _ = unsafe { CloseServiceHandle(svc_stop) };
+                    if !stopped {
+                        let _ = unsafe { CloseServiceHandle(scm_stop) };
+                        let _ = fs::remove_file(&tmp_exe);
+                        return Err("等待旧系统服务停止超时，已放弃覆盖".to_string());
+                    }
                 }
                 let _ = unsafe { CloseServiceHandle(scm_stop) };
             }
-            fs::copy(&cur_exe, &dst_exe).map_err(|e| format!("复制服务二进制失败: {}", e))?;
+            if let Err(e) = fs::rename(&tmp_exe, &dst_exe) {
+                let _ = fs::remove_file(&tmp_exe);
+                return Err(format!("原子替换服务二进制失败: {}", e));
+            }
         }
         apply_admin_only_dacl(&dst_exe)?;
+        // Always regenerate token on install to eliminate any pre-planted token file.
+        sparklex_lib::service_ipc::regenerate_token_file(&base.join(SERVICE_TOKEN_FILE), true)?;
 
         let bin_path_quoted = format!("\"{}\"", dst_exe.to_string_lossy());
         let name_w = to_wide_nul(DEFAULT_SERVICE_NAME);
@@ -423,12 +452,15 @@ mod scm {
             if let Ok(svc) = OpenServiceW(scm, PCWSTR(name_w.as_ptr()), SERVICE_ALL_ACCESS) {
                 let mut st = SERVICE_STATUS::default();
                 let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
-                let _ = wait_for_state(svc, SERVICE_STOPPED, Duration::from_secs(8));
+                let stopped = wait_for_state(svc, SERVICE_STOPPED, Duration::from_secs(8));
                 let del_res = DeleteService(svc);
                 let _ = CloseServiceHandle(svc);
                 let _ = CloseServiceHandle(scm);
                 if let Err(e) = del_res {
                     return Err(format!("删除服务失败: {}", e));
+                }
+                if !stopped {
+                    return Err("服务已标记删除，但等待停止超时".to_string());
                 }
             } else {
                 let _ = CloseServiceHandle(scm);
@@ -438,7 +470,11 @@ mod scm {
         for f in [SERVICE_TOKEN_FILE, "sparklex-service.exe"] {
             let p = base.join(f);
             if !has_reparse_point_in_ancestry(&p) {
-                let _ = fs::remove_file(&p);
+                if let Err(e) = fs::remove_file(&p) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(format!("清理 {} 失败: {}", p.display(), e));
+                    }
+                }
             }
         }
         Ok(())

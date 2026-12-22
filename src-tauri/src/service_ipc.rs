@@ -309,6 +309,93 @@ pub fn has_reparse_point_in_ancestry(path: &Path) -> bool {
     false
 }
 
+pub fn system32_exe_path(exe_name: &str) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{FOLDERID_System, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        unsafe {
+            if let Ok(pwstr) = SHGetKnownFolderPath(&FOLDERID_System, KF_FLAG_DEFAULT, None) {
+                let s = pwstr.to_string().ok();
+                CoTaskMemFree(Some(pwstr.0.cast()));
+                if let Some(dir) = s {
+                    let trimmed = dir.trim();
+                    if !trimmed.is_empty() && Path::new(trimmed).is_absolute() {
+                        return PathBuf::from(trimmed).join(exe_name);
+                    }
+                }
+            }
+        }
+        PathBuf::from(r"C:\Windows\System32").join(exe_name)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PathBuf::from(exe_name)
+    }
+}
+
+pub fn reject_hardlinks(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let f = fs::File::open(path).map_err(|e| format!("检查文件硬链接失败: {}", e))?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe {
+            GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info)
+                .map_err(|e| format!("读取文件句柄信息失败: {}", e))?;
+        }
+        if info.nNumberOfLinks > 1 {
+            return Err("拒绝使用包含多个 NTFS 硬链接的文件".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+pub fn regenerate_token_file(path: &Path, admin_only: bool) -> Result<String, String> {
+    if has_reparse_point_in_ancestry(path) {
+        return Err("拒绝符号链接或重解析点令牌路径".to_string());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建令牌目录失败: {}", e))?;
+        if has_reparse_point_in_ancestry(parent) {
+            return Err("拒绝符号链接或重解析点令牌目录".to_string());
+        }
+        if admin_only {
+            apply_admin_only_dacl(parent)?;
+        }
+    }
+    if let Err(e) = fs::remove_file(path) {
+        if e.kind() != ErrorKind::NotFound {
+            return Err(format!("清理旧服务令牌失败: {}", e));
+        }
+    }
+    let token = generate_hex_token();
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("创建新服务令牌失败: {}", e))?;
+    if let Err(e) = f.write_all(token.as_bytes()).and_then(|_| f.flush()) {
+        drop(f);
+        let _ = fs::remove_file(path);
+        return Err(format!("写入新服务令牌失败: {}", e));
+    }
+    drop(f);
+    if admin_only {
+        apply_admin_only_dacl(path)?;
+    }
+    Ok(token)
+}
+
 pub fn load_or_create_token_file(path: &Path, admin_only: bool) -> Result<String, String> {
     if has_reparse_point_in_ancestry(path) {
         return Err("拒绝符号链接或重解析点令牌路径".to_string());
@@ -347,6 +434,7 @@ pub fn load_or_create_token_file(path: &Path, admin_only: bool) -> Result<String
             if !meta.file_type().is_file() {
                 return Err("服务令牌路径不是常规文件".to_string());
             }
+            reject_hardlinks(path)?;
             if admin_only {
                 apply_admin_only_dacl(path)?;
             }
@@ -364,6 +452,7 @@ pub fn load_token_file(path: &Path) -> Result<String, String> {
     if !meta.file_type().is_file() || meta.len() > 256 {
         return Err("服务令牌路径非法或文件过大".to_string());
     }
+    reject_hardlinks(path)?;
     let raw = fs::read_to_string(path).map_err(|e| format!("读取服务令牌失败: {}", e))?;
     let trimmed = raw.trim().to_ascii_lowercase();
     if !is_valid_hex_token(&trimmed) {
@@ -470,6 +559,8 @@ pub fn validate_mihomo_launch_paths(
     if !cfg_canon.is_file() || !path_starts_with_platform(&cfg_canon, &work_canon) {
         return Err("配置文件必须位于工作目录之内".to_string());
     }
+    reject_hardlinks(&bin_canon)?;
+    reject_hardlinks(&cfg_canon)?;
     Ok((bin_canon, cfg_canon, work_canon))
 }
 
@@ -510,6 +601,20 @@ struct ManagedChildState {
     child: Option<Child>,
 }
 
+fn kill_and_wait_bounded(mut ch: Child, timeout: Duration) {
+    let _ = ch.kill();
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match ch.try_wait() {
+            Ok(Some(_)) | Err(_) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => break,
+        }
+    }
+}
+
 impl ManagedChildState {
     fn poll_alive(&mut self) -> Option<u32> {
         if let Some(ref mut ch) = self.child {
@@ -525,10 +630,13 @@ impl ManagedChildState {
         }
     }
 
+    fn take(&mut self) -> Option<Child> {
+        self.child.take()
+    }
+
     fn stop(&mut self) {
-        if let Some(mut ch) = self.child.take() {
-            let _ = ch.kill();
-            let _ = ch.wait();
+        if let Some(ch) = self.child.take() {
+            kill_and_wait_bounded(ch, Duration::from_secs(5));
         }
     }
 }
@@ -540,45 +648,37 @@ impl Drop for ManagedChildState {
 }
 
 fn netsh_exe_path() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(root) = std::env::var("SystemRoot") {
-            let rp = Path::new(root.trim());
-            if rp.is_absolute() {
-                let candidate = rp.join("System32").join("netsh.exe");
-                if candidate.is_file() {
-                    return candidate;
-                }
-            }
-        }
-        PathBuf::from(r"C:\Windows\System32\netsh.exe")
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        PathBuf::from("netsh")
-    }
+    system32_exe_path("netsh.exe")
 }
 
 fn run_netsh_argv(args: &[&str]) -> Result<(), String> {
     let mut cmd = Command::new(netsh_exe_path());
     cmd.args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let status = cmd
-        .status()
+    let out = cmd
+        .output()
         .map_err(|e| format!("调用 netsh 失败: {}", e))?;
-    if status.success() {
+    if out.status.success() {
         Ok(())
     } else {
-        Err(format!("netsh 退出码: {:?}", status.code()))
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = format!("{} {}", stdout.trim(), stderr.trim());
+        Err(format!("netsh 退出码 {:?}: {}", out.status.code(), detail.trim()))
     }
+}
+
+fn is_netsh_rule_absent_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("no rules match") || err.contains("没有与指定标准匹配的规则")
 }
 
 fn run_firewall_rule(port: Option<u16>) -> Result<(), String> {
@@ -592,9 +692,13 @@ fn run_firewall_rule(port: Option<u16>) -> Result<(), String> {
         .lock()
         .map_err(|_| "防火墙锁不可用".to_string())?;
     let name_arg = format!("name={}", FIREWALL_RULE_NAME);
-    let _ = run_netsh_argv(&["advfirewall", "firewall", "delete", "rule", &name_arg]);
+    let del_res = run_netsh_argv(&["advfirewall", "firewall", "delete", "rule", &name_arg]);
     let Some(p) = port else {
-        return Ok(());
+        return match del_res {
+            Ok(()) => Ok(()),
+            Err(e) if is_netsh_rule_absent_error(&e) => Ok(()),
+            Err(e) => Err(e),
+        };
     };
     let localport_arg = format!("localport={}", p);
     for proto in ["protocol=TCP", "protocol=UDP"] {
@@ -661,11 +765,22 @@ fn handle_envelope(
                     Ok(v) => v,
                     Err(e) => return ServiceResponse::err(e),
                 };
-            let mut guard = match child_state.lock() {
-                Ok(g) => g,
+            let is_scm_dir = path_eq_platform(
+                &strip_verbatim_prefix(allowed_data_dir),
+                &strip_verbatim_prefix(&service_program_data_dir()),
+            );
+            if is_scm_dir {
+                if let Err(e) = apply_admin_only_dacl(&bin) {
+                    return ServiceResponse::err(e);
+                }
+            }
+            let prev_child = match child_state.lock() {
+                Ok(mut g) => g.take(),
                 Err(_) => return ServiceResponse::err("服务状态锁不可用"),
             };
-            guard.stop();
+            if let Some(ch) = prev_child {
+                kill_and_wait_bounded(ch, Duration::from_secs(5));
+            }
             let bin_clean = strip_verbatim_prefix(&bin);
             let cfg_clean = strip_verbatim_prefix(&cfg);
             let work_clean = strip_verbatim_prefix(&work);
@@ -688,15 +803,21 @@ fn handle_envelope(
                 Ok(ch) => {
                     let pid = ch.id();
                     crate::startup::assign_child_to_kill_on_close_job(&ch);
-                    guard.child = Some(ch);
-                    ServiceResponse::ok_msg("mihomo started", Some(pid))
+                    if let Ok(mut guard) = child_state.lock() {
+                        guard.child = Some(ch);
+                        ServiceResponse::ok_msg("mihomo started", Some(pid))
+                    } else {
+                        kill_and_wait_bounded(ch, Duration::from_secs(5));
+                        ServiceResponse::err("服务状态锁不可用")
+                    }
                 }
                 Err(e) => ServiceResponse::err(format!("启动托管内核失败: {}", e)),
             }
         }
         ServiceRequest::StopMihomo => {
-            if let Ok(mut guard) = child_state.lock() {
-                guard.stop();
+            let prev = child_state.lock().ok().and_then(|mut g| g.take());
+            if let Some(ch) = prev {
+                kill_and_wait_bounded(ch, Duration::from_secs(5));
             }
             ServiceResponse::ok_msg("mihomo stopped", None)
         }

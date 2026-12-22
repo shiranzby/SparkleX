@@ -61,20 +61,31 @@ function cleanupOldBinaries(installDir) {
 }
 
 function swapInstalledBinary(newExePath, installedExe, installDir, baseName = 'SparkleX') {
+  const oldExe = path.join(installDir, `${baseName}.old-${Date.now()}.exe`)
+  let movedAside = false
   if (existsSync(installedExe)) {
-    try {
-      unlinkSync(installedExe)
-    } catch (err) {
-      if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
-        const oldExe = path.join(installDir, `${baseName}.old-${Date.now()}.exe`)
-        renameSync(installedExe, oldExe)
-        console.log(`[sync-desktop] Active instance locked ${installedExe}; moved to ${oldExe}`)
-      } else {
-        throw err
+    renameSync(installedExe, oldExe)
+    movedAside = true
+  }
+  try {
+    renameSync(newExePath, installedExe)
+  } catch (err) {
+    if (movedAside && existsSync(oldExe) && !existsSync(installedExe)) {
+      try {
+        renameSync(oldExe, installedExe)
+      } catch {
+        // Leave oldExe intact for manual recovery
       }
     }
+    throw err
   }
-  renameSync(newExePath, installedExe)
+  if (movedAside) {
+    try {
+      unlinkSync(oldExe)
+    } catch {
+      console.log(`[sync-desktop] Active instance locked ${installedExe}; kept old image at ${oldExe}`)
+    }
+  }
 }
 
 export function syncDesktopReleaseAndShortcut() {
@@ -87,6 +98,9 @@ export function syncDesktopReleaseAndShortcut() {
   const releaseServiceExe = path.join(rootDir, 'src-tauri', 'target', 'release', 'sparklex-service.exe')
   if (!existsSync(releaseExe)) {
     throw new Error(`[sync-desktop] release binary not found: ${releaseExe}`)
+  }
+  if (!existsSync(releaseServiceExe)) {
+    throw new Error(`[sync-desktop] release service binary not found: ${releaseServiceExe}`)
   }
 
   const tauriConfPath = path.join(rootDir, 'src-tauri', 'tauri.conf.json')
@@ -108,19 +122,22 @@ export function syncDesktopReleaseAndShortcut() {
   cleanupOldBinaries(installDir)
 
   copyFileSync(releaseExe, newExePath)
+  copyFileSync(releaseServiceExe, newServiceExePath)
   if (existsSync(srcIconPath)) {
     copyFileSync(srcIconPath, dstIconPath)
+  }
+  for (const noticeFile of ['LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md']) {
+    const srcNotice = path.join(rootDir, noticeFile)
+    if (existsSync(srcNotice)) {
+      copyFileSync(srcNotice, path.join(installDir, noticeFile))
+    }
   }
 
   runChecked('icacls', [installDir, '/setintegritylevel', '(OI)(CI)medium'], { stdio: 'pipe' })
   runChecked('icacls', [newExePath, '/setintegritylevel', 'medium'], { stdio: 'pipe' })
+  runChecked('icacls', [newServiceExePath, '/setintegritylevel', 'medium'], { stdio: 'pipe' })
 
   swapInstalledBinary(newExePath, installedExe, installDir, productName)
-  if (!existsSync(releaseServiceExe)) {
-    throw new Error(`[sync-desktop] release service binary not found: ${releaseServiceExe}`)
-  }
-  copyFileSync(releaseServiceExe, newServiceExePath)
-  runChecked('icacls', [newServiceExePath, '/setintegritylevel', 'medium'], { stdio: 'pipe' })
   swapInstalledBinary(newServiceExePath, installedServiceExe, installDir, 'sparklex-service')
   const serviceSha256 = sha256File(installedServiceExe)
 

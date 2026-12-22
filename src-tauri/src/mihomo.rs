@@ -290,13 +290,25 @@ impl MihomoManager {
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        let mut guard = self
-            .child
-            .lock()
-            .map_err(|_| "内核状态锁不可用".to_string())?;
-        if let Some(mut ch) = guard.take() {
+        let taken = {
+            let mut guard = self
+                .child
+                .lock()
+                .map_err(|_| "内核状态锁不可用".to_string())?;
+            guard.take()
+        };
+        if let Some(mut ch) = taken {
             let _ = ch.kill();
-            let _ = ch.wait();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match ch.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Ok(None) => break,
+                }
+            }
             self.push_log("[SparkleX] 已停止托管 Mihomo 内核进程".to_string());
         }
         if let Ok(mut ver) = self.version.lock() {
@@ -1872,6 +1884,7 @@ fn run_command_with_timeout(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动 {} 失败: {}", label, e))?;
+    crate::startup::assign_child_to_kill_on_close_job(&child);
     let stdout_handle = child.stdout.take().map(|mut out| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -1987,8 +2000,9 @@ pub fn verify_staged_mihomo_binary(base: &Path, staged_exe: &Path) -> Result<Str
 
     let cfg_path = base.join("work").join("runtime-config.yaml");
     if cfg_path.is_file() && !crate::service_ipc::has_reparse_point_in_ancestry(&cfg_path) {
+        let work_dir = base.join("work");
         let mut tcmd = Command::new(staged_exe);
-        tcmd.arg("-t").arg("-f").arg(&cfg_path);
+        tcmd.arg("-t").arg("-d").arg(&work_dir).arg("-f").arg(&cfg_path);
         let _ = run_command_with_timeout(tcmd, Duration::from_secs(10), "新内核 -t 校验当前配置")?;
     }
     Ok(version_line)
@@ -2051,6 +2065,14 @@ async fn read_capped_response_bytes(
     Ok(buf)
 }
 
+fn release_tags_match(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case("Prerelease-Alpha") && b.eq_ignore_ascii_case("Prerelease-Alpha") {
+        true
+    } else {
+        a == b
+    }
+}
+
 async fn fetch_authoritative_mihomo_sha256(
     client: &Client,
     tag: &str,
@@ -2094,7 +2116,8 @@ async fn fetch_authoritative_mihomo_sha256(
                             let n = a.get("name").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
                             let dl = a.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
                             if (n == "sha256sum.txt" || n.ends_with("sha256sums") || n.ends_with("sha256sums.txt"))
-                                && parse_github_release_download_url(dl, "MetaCubeX/mihomo").is_ok()
+                                && parse_github_release_download_url(dl, "MetaCubeX/mihomo")
+                                    .is_ok_and(|(cs_tag, _)| release_tags_match(&cs_tag, tag))
                             {
                                 Some(dl.to_string())
                             } else {
@@ -2124,7 +2147,7 @@ async fn fetch_authoritative_mihomo_sha256(
         return Err("未能从 GitHub 官方 Release 获取可信 SHA256 校验和".to_string());
     };
     let (cs_tag, _) = parse_github_release_download_url(cs_url, "MetaCubeX/mihomo")?;
-    if cs_tag != tag {
+    if !release_tags_match(&cs_tag, tag) {
         return Err("SHA256 校验文件与内核版本标签不一致".to_string());
     }
     let cs_resp = client
@@ -2247,8 +2270,7 @@ pub async fn stage_and_verify_mihomo(
     }
 
     let entry_name = inspect_zip_file_single_exe(&dl_path, MAX_DOWNLOAD_BYTES)?;
-    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let tar_bin = PathBuf::from(sys_root).join("System32").join("tar.exe");
+    let tar_bin = crate::service_ipc::system32_exe_path("tar.exe");
     let mut tcmd = Command::new(tar_bin);
     tcmd.arg("-xf")
         .arg(&dl_path)
