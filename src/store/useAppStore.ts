@@ -47,6 +47,41 @@ let filterIntentSeq = 0
 let toastIdSeq = 0
 let selectProxyReqSeq = 0
 
+export function applyBrandAccentTokens(root: HTMLElement, accentColor?: string): void {
+  const accent = (accentColor || '').trim()
+  if (!accent || accent.toUpperCase() === '#006FEE') {
+    // Let tokens.css drive exact Light (#005BC4) / Dark (#0061d5 / #60A5FA) shades automatically
+    root.style.removeProperty('--brand')
+    root.style.removeProperty('--brand-hover')
+    root.style.removeProperty('--brand-ink')
+    root.style.removeProperty('--brand-text')
+    return
+  }
+  root.style.setProperty('--brand', accent)
+  root.style.setProperty('--brand-hover', `color-mix(in srgb, ${accent} 86%, #000000)`)
+  const lum = hexRelativeLuminance(accent)
+  if (lum !== null) {
+    const contrastWhite = 1.05 / (lum + 0.05)
+    const contrastDark = (lum + 0.05) / (hexRelativeLuminance('#11181c')! + 0.05)
+    if (contrastDark > contrastWhite) {
+      root.style.setProperty('--brand-ink', '#11181c')
+    } else {
+      root.style.removeProperty('--brand-ink')
+    }
+    const isDarkMode = root.dataset.theme === 'dark' || root.dataset.mode === 'dark'
+    if (!isDarkMode && lum > 0.18) {
+      root.style.setProperty('--brand-text', `color-mix(in srgb, ${accent} 62%, #000000)`)
+    } else if (isDarkMode && lum < 0.25) {
+      root.style.setProperty('--brand-text', `color-mix(in srgb, ${accent} 58%, #ffffff)`)
+    } else {
+      root.style.setProperty('--brand-text', accent)
+    }
+  } else {
+    root.style.setProperty('--brand-text', accent)
+    root.style.removeProperty('--brand-ink')
+  }
+}
+
 export function applyVisualCustomizationToDocument(settings: AppSettings): void {
   if (typeof document === 'undefined') return
   const adv = normalizeAdvancedCustomization(settings.advanced)
@@ -58,37 +93,7 @@ export function applyVisualCustomizationToDocument(settings: AppSettings): void 
     // ignore storage quota/restricted webview errors
   }
   document.title = settings.brandName || 'SparkleX'
-  if (adv.accentColor.toUpperCase() === '#006FEE') {
-    // Let tokens.css drive exact Light (#005BC4) / Dark (#338EF7 / #60A5FA) shades automatically
-    root.style.removeProperty('--brand')
-    root.style.removeProperty('--brand-hover')
-    root.style.removeProperty('--brand-ink')
-    root.style.removeProperty('--brand-text')
-  } else {
-    root.style.setProperty('--brand', adv.accentColor)
-    root.style.setProperty('--brand-hover', `color-mix(in srgb, ${adv.accentColor} 86%, #000000)`)
-    const lum = hexRelativeLuminance(adv.accentColor)
-    if (lum !== null) {
-      const contrastWhite = 1.05 / (lum + 0.05)
-      const contrastDark = (lum + 0.05) / (hexRelativeLuminance('#11181c')! + 0.05)
-      if (contrastDark > contrastWhite) {
-        root.style.setProperty('--brand-ink', '#11181c')
-      } else {
-        root.style.removeProperty('--brand-ink')
-      }
-      const isDarkMode = root.dataset.theme === 'dark' || root.dataset.mode === 'dark'
-      if (!isDarkMode && lum > 0.18) {
-        root.style.setProperty('--brand-text', `color-mix(in srgb, ${adv.accentColor} 62%, #000000)`)
-      } else if (isDarkMode && lum < 0.25) {
-        root.style.setProperty('--brand-text', `color-mix(in srgb, ${adv.accentColor} 58%, #ffffff)`)
-      } else {
-        root.style.setProperty('--brand-text', adv.accentColor)
-      }
-    } else {
-      root.style.setProperty('--brand-text', adv.accentColor)
-      root.style.removeProperty('--brand-ink')
-    }
-  }
+  applyBrandAccentTokens(root, adv.accentColor)
   root.style.setProperty('--sidebar-base-w', `${adv.sidebarWidth}px`)
   root.style.setProperty('--ui-scale', String((adv.uiScalePct || 100) / 100))
   root.style.setProperty('--font-scale', String((adv.fontScalePct || 100) / 100))

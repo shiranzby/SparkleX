@@ -62,7 +62,7 @@ html[data-theme="light"] {
   --win-btn-active: color-mix(in srgb, #18181b 17%, var(--surface-solid));
   --ink: #11181c;
   --ink-2: #3f3f46;
-  --muted: #71717a;
+  --muted: #5f5f67;
   --muted-2: #a1a1aa;
   --line: rgba(17, 17, 17, 0.09);
   --line-strong: rgba(17, 17, 17, 0.16);
@@ -134,7 +134,7 @@ html.dark {
   --line: rgba(255, 255, 255, 0.12);
   --line-strong: rgba(255, 255, 255, 0.18);
   --brand: #006FEE;
-  --brand-hover: #338EF7;
+  --brand-hover: #0061d5;
   --brand-text: #60A5FA;
   --brand-ink: #ffffff;
   --brand-soft: color-mix(in srgb, var(--brand) 22%, transparent);

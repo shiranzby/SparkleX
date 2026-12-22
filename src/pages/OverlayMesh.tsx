@@ -1140,7 +1140,7 @@ export function OverlayMeshPage() {
             <button
               type="button"
               data-testid="overlay-confirm-public-btn"
-              className="sx-btn bg-[#c20e4d] text-white border-transparent hover:opacity-90"
+              className="sx-btn bg-[var(--red-solid)] text-white border-transparent hover:opacity-90"
               onClick={() => {
                 if (!pendingPublicConfirm) return
                 const { cfg: nextCfg, forceParsePortText } = pendingPublicConfirm

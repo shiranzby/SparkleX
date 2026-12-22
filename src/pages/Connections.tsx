@@ -1192,7 +1192,7 @@ export function ConnectionsPage() {
               onClick={() => setExitFilter('all')}
               className={`px-2 py-0.5 rounded-full border cursor-pointer ${
                 exitFilter === 'all'
-                  ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                  ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)]'
                   : 'bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]'
               }`}
             >
@@ -1205,7 +1205,7 @@ export function ConnectionsPage() {
                 onClick={() => setExitFilter(exitFilter === label ? 'all' : label)}
                 className={`px-2 py-0.5 rounded-full border cursor-pointer ${
                   exitFilter === label
-                    ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                    ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)]'
                     : 'bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]'
                 }`}
               >
@@ -1355,7 +1355,7 @@ export function ConnectionsPage() {
                       onClick={() => void toggleMetric(m.id)}
                       className={`px-2.5 py-1 text-[11px] rounded-full border transition-colors ${
                         active
-                          ? 'bg-[var(--brand)] text-white border-[var(--brand)] font-medium'
+                          ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)] font-medium'
                           : 'bg-[var(--surface)] text-[var(--ink-2)] border-[var(--line)]'
                       }`}
                     >
@@ -1657,7 +1657,7 @@ export function ConnectionsPage() {
           <button
             type="button"
             onClick={() => setDetailConn(null)}
-            className="px-4 py-1.5 text-sm rounded-[9px] bg-[var(--brand)] text-white"
+            className="px-4 py-1.5 text-sm rounded-[9px] bg-[var(--brand)] text-[var(--brand-ink)]"
           >
             关闭
           </button>
@@ -1799,7 +1799,7 @@ export function ConnectionsPage() {
                       <button
                         type="button"
                         onClick={() => void handleAddQuickDomainRule()}
-                        className="ml-auto px-3 py-1.5 text-xs rounded-[8px] bg-[var(--brand)] text-white inline-flex items-center gap-1 cursor-pointer border-0"
+                        className="ml-auto px-3 py-1.5 text-xs rounded-[8px] bg-[var(--brand)] text-[var(--brand-ink)] inline-flex items-center gap-1 cursor-pointer border-0"
                       >
                         <Plus className="w-3 h-3" /> 添加并热重载
                       </button>

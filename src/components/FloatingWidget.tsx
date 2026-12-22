@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Maximize2, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDocumentVisible } from '../hooks/useDocumentVisible'
 import { api, isTauriEnv } from '../services/api'
+import { applyBrandAccentTokens } from '../store/useAppStore'
 import { normalizeAdvancedCustomization, type AppSettings } from '../types/sparklex'
 
 function formatCompactSpeed(bps: number): string {
@@ -31,15 +32,7 @@ function applyWidgetTheme(accentColor?: string) {
   root.classList.toggle('dark', stored === 'dark')
   root.style.background = 'transparent'
   if (document.body) document.body.style.background = 'transparent'
-  const accent = (accentColor || '').trim()
-  if (!accent || accent.toUpperCase() === '#006FEE') {
-    root.style.removeProperty('--brand')
-    root.style.removeProperty('--brand-text')
-    root.style.removeProperty('--brand-ink')
-    root.style.removeProperty('--brand-hover')
-  } else {
-    root.style.setProperty('--brand', accent)
-  }
+  applyBrandAccentTokens(root, accentColor)
 }
 
 export function FloatingWidget() {

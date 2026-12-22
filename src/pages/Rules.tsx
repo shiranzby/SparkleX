@@ -930,7 +930,7 @@ export function RulesPage() {
               onClick={() => setKindFilter('ALL')}
               className={`px-2 py-0.5 rounded-full text-[11px] border cursor-pointer ${
                 kindFilter === 'ALL'
-                  ? 'bg-[var(--brand)] text-white border-transparent'
+                  ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-transparent'
                   : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
               }`}
             >
@@ -943,7 +943,7 @@ export function RulesPage() {
                 onClick={() => setKindFilter((cur) => (cur === kind ? 'ALL' : kind))}
                 className={`px-2 py-0.5 rounded-full text-[11px] border font-mono num cursor-pointer ${
                   kindFilter === kind
-                    ? 'bg-[var(--brand)] text-white border-transparent'
+                    ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-transparent'
                     : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
                 }`}
               >

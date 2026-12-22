@@ -484,8 +484,11 @@ export function Layout({ children }: { children: ReactNode }) {
         <div
           aria-hidden="true"
           data-testid="layout-wallpaper-layer"
-          className="pointer-events-none fixed -inset-6 -z-10 transition-opacity duration-300"
-          style={wallpaperBgStyle}
+          className="pointer-events-none fixed -z-10 transition-opacity duration-300"
+          style={{
+            ...wallpaperBgStyle,
+            inset: `-${Math.max(24, (adv.wallpaperBlurPx || 0) * 2)}px`
+          }}
         />
       )}
       {/* Left Sidebar */}
@@ -748,6 +751,8 @@ export function Layout({ children }: { children: ReactNode }) {
 
       {toast && (
         <div
+          role={toast.type === 'err' ? 'alert' : 'status'}
+          aria-live={toast.type === 'err' ? 'assertive' : 'polite'}
           style={{ backdropFilter: 'var(--popover-blur)', WebkitBackdropFilter: 'var(--popover-blur)' }}
           className={`fixed bottom-5 right-5 z-[var(--z-toast)] max-w-[min(420px,calc(100vw-2.5rem))] break-words bg-[var(--popover-surface)] rounded-[var(--radius-lg)] shadow-[var(--shadow-md)] px-4 py-2.5 text-xs font-medium flex items-center gap-2 cursor-pointer border ${
             toast.type === 'err'

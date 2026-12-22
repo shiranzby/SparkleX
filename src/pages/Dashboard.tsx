@@ -1483,7 +1483,7 @@ export function DashboardPage() {
           </div>
 
           {coreStatus?.lastError && (
-            <div className="rounded-xl border border-[var(--red)]/30 bg-[var(--red-bg)] px-3 py-2 flex items-center justify-between gap-2 text-xs text-[var(--red-ink)]" data-reorder-ignore="true">
+            <div role="alert" className="rounded-xl border border-[var(--red)]/30 bg-[var(--red-bg)] px-3 py-2 flex items-center justify-between gap-2 text-xs text-[var(--red-ink)]" data-reorder-ignore="true">
               <span className="flex items-center gap-1.5 min-w-0 truncate">
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{coreStatus.lastError}</span>

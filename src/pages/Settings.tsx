@@ -2816,7 +2816,7 @@ export function SettingsPage() {
                   }}
                 />
                 {portValidation.mixedError && (
-                  <p className="text-[11px] text-[var(--red-ink)] mt-1">{portValidation.mixedError}</p>
+                  <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{portValidation.mixedError}</p>
                 )}
               </div>
 
@@ -2844,7 +2844,7 @@ export function SettingsPage() {
                   }}
                 />
                 {portValidation.controllerError && (
-                  <p className="text-[11px] text-[var(--red-ink)] mt-1">{portValidation.controllerError}</p>
+                  <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{portValidation.controllerError}</p>
                 )}
               </div>
             </div>
@@ -2882,7 +2882,7 @@ export function SettingsPage() {
                   {showSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
               </div>
-              {secretError && <p className="text-[11px] text-[var(--red-ink)] mt-1">{secretError}</p>}
+              {secretError && <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{secretError}</p>}
             </div>
 
             <div className="space-y-2">
@@ -2934,7 +2934,7 @@ export function SettingsPage() {
                   }
                 }}
               />
-              {delayUrlError && <p className="text-[11px] text-[var(--red-ink)] mt-1">{delayUrlError}</p>}
+              {delayUrlError && <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{delayUrlError}</p>}
             </div>
 
             <div className="space-y-2.5 pt-2 border-t border-[var(--line)]">
@@ -3195,7 +3195,7 @@ export function SettingsPage() {
                 {pacPreviewOpen && (
                   <div className="sx-card-subtle p-3 space-y-2" data-testid="settings-pac-preview-panel">
                     {pacPreviewErr && (
-                      <div className="text-[11px] text-[var(--red-ink)]">{pacPreviewErr}</div>
+                      <div role="alert" className="text-[11px] text-[var(--red-ink)]">{pacPreviewErr}</div>
                     )}
                     {pacPreview && (
                       <>
@@ -4026,7 +4026,7 @@ export function SettingsPage() {
                 }}
               />
               {dnsValidation.error && (
-                <p className="text-[11px] text-[var(--red-ink)] mt-1">{dnsValidation.error}</p>
+                <p role="alert" className="text-[11px] text-[var(--red-ink)] mt-1">{dnsValidation.error}</p>
               )}
             </div>
 

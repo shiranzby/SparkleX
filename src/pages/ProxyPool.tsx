@@ -1088,7 +1088,7 @@ export function ProxyPoolPage() {
             </button>
             <button
               type="button"
-              className="sx-btn bg-[var(--red)] text-white border-transparent hover:opacity-90"
+              className="sx-btn bg-[var(--red-solid)] text-white border-transparent hover:opacity-90"
               onClick={handleConfirmClearAll}
             >
               确认清空

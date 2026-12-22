@@ -499,7 +499,7 @@ export function ToolboxPage() {
             </button>
           </div>
           {auditSnap.error && (
-            <div className="px-3 py-2 rounded-[9px] border border-[var(--red)]/35 bg-[var(--red-bg)] text-[var(--red-ink)] text-xs">
+            <div role="alert" className="px-3 py-2 rounded-[9px] border border-[var(--red)]/35 bg-[var(--red-bg)] text-[var(--red-ink)] text-xs">
               基线扫描失败：{auditSnap.error}
             </div>
           )}
@@ -702,7 +702,7 @@ export function ToolboxPage() {
           </div>
 
           {matrixError && (
-            <div className="p-2.5 rounded-[10px] bg-[var(--red-bg)] text-[var(--red-ink)] text-xs" data-reorder-ignore="true">
+            <div role="alert" className="p-2.5 rounded-[10px] bg-[var(--red-bg)] text-[var(--red-ink)] text-xs" data-reorder-ignore="true">
               探测失败：{matrixError}（可点击右上角重试）
             </div>
           )}
@@ -764,7 +764,7 @@ export function ToolboxPage() {
                       onCopyIp={() => void handleCopyExitIp(exitProxy.ip)}
                     />
                   ) : (
-                    <div className="text-xs text-[var(--red-ink)]">
+                    <div role="alert" className="text-xs text-[var(--red-ink)]">
                       {exitProxy.error || '检测失败'}
                     </div>
                   )}
@@ -787,7 +787,7 @@ export function ToolboxPage() {
                       onCopyIp={() => void handleCopyExitIp(exitDirect.ip)}
                     />
                   ) : (
-                    <div className="text-xs text-[var(--red-ink)]">
+                    <div role="alert" className="text-xs text-[var(--red-ink)]">
                       {exitDirect.error || '检测失败'}
                     </div>
                   )}
@@ -947,7 +947,7 @@ export function ToolboxPage() {
                     onClick={() => setProbeUrl(preset)}
                     className={`px-2 py-0.5 text-[11px] rounded-full border ${
                       probeUrl === preset
-                        ? 'bg-[var(--brand)] text-white border-[var(--brand)]'
+                        ? 'bg-[var(--brand)] text-[var(--brand-ink)] border-[var(--brand)]'
                         : 'bg-[var(--surface-2)] text-[var(--ink-2)] border-[var(--line)]'
                     }`}
                   >
@@ -1038,7 +1038,7 @@ export function ToolboxPage() {
                 </div>
 
                 {latencyReport.error && (
-                  <div className="text-xs text-[var(--red-ink)]">{latencyReport.error}</div>
+                  <div role="alert" className="text-xs text-[var(--red-ink)]">{latencyReport.error}</div>
                 )}
               </div>
             )}

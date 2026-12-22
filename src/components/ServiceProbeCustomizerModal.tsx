@@ -247,7 +247,7 @@ export function ServiceProbeCustomizerModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 text-xs rounded-[9px] bg-[var(--brand)] text-white cursor-pointer border-0"
+            className="px-3.5 py-1.5 text-xs rounded-[9px] bg-[var(--brand)] text-[var(--brand-ink)] cursor-pointer border-0"
           >
             完成
           </button>
@@ -396,62 +396,69 @@ export function ServiceProbeCustomizerModal({
               仅允许公网 HTTP/HTTPS，拦截私网 / 环回 / Fake-IP
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="站点名称（如 Perplexity）"
-              aria-label="自定义站点名称"
-              data-testid="custom-probe-name-input"
-              maxLength={48}
-              className="sx-input text-xs py-1.5"
-            />
-            <input
-              type="url"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://www.perplexity.ai/"
-              aria-label="自定义站点 URL"
-              data-testid="custom-probe-url-input"
-              maxLength={512}
-              className="sx-input text-xs py-1.5 font-mono"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="url"
-              value={iconUrl}
-              onChange={(e) => setIconUrl(e.target.value)}
-              placeholder="可选图标 URL（https://.../favicon.ico）"
-              aria-label="自定义站点图标 URL"
-              data-testid="custom-probe-icon-input"
-              maxLength={512}
-              className="sx-input text-xs py-1.5 font-mono flex-1 min-w-[200px]"
-            />
-            <SegmentedTabs<ProbeCategory>
-              size="xs"
-              ariaLabel="站点分类"
-              value={category}
-              onChange={setCategory}
-              options={[
-                { value: 'ai', label: 'AI' },
-                { value: 'dev', label: '开发' },
-                { value: 'infra', label: '基础' },
-                { value: 'media', label: '流媒体' }
-              ]}
-            />
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleAddCustom()}
-              data-testid="custom-probe-add-btn"
-              className="px-3 py-1.5 rounded-[9px] bg-[var(--brand)] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer border-0 disabled:opacity-55"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{saving ? '校验中...' : '添加'}</span>
-            </button>
-          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!saving) void handleAddCustom()
+            }}
+            className="space-y-2.5"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="站点名称（如 Perplexity）"
+                aria-label="自定义站点名称"
+                data-testid="custom-probe-name-input"
+                maxLength={48}
+                className="sx-input text-xs py-1.5"
+              />
+              <input
+                type="url"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://www.perplexity.ai/"
+                aria-label="自定义站点 URL"
+                data-testid="custom-probe-url-input"
+                maxLength={512}
+                className="sx-input text-xs py-1.5 font-mono"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="url"
+                value={iconUrl}
+                onChange={(e) => setIconUrl(e.target.value)}
+                placeholder="可选图标 URL（https://.../favicon.ico）"
+                aria-label="自定义站点图标 URL"
+                data-testid="custom-probe-icon-input"
+                maxLength={512}
+                className="sx-input text-xs py-1.5 font-mono flex-1 min-w-[200px]"
+              />
+              <SegmentedTabs<ProbeCategory>
+                size="xs"
+                ariaLabel="站点分类"
+                value={category}
+                onChange={setCategory}
+                options={[
+                  { value: 'ai', label: 'AI' },
+                  { value: 'dev', label: '开发' },
+                  { value: 'infra', label: '基础' },
+                  { value: 'media', label: '流媒体' }
+                ]}
+              />
+              <button
+                type="submit"
+                disabled={saving}
+                data-testid="custom-probe-add-btn"
+                className="px-3 py-1.5 rounded-[9px] bg-[var(--brand)] text-[var(--brand-ink)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer border-0 disabled:opacity-55"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{saving ? '校验中...' : '添加'}</span>
+              </button>
+            </div>
+          </form>
         </section>
       </div>
     </Modal>

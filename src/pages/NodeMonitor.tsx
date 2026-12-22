@@ -768,8 +768,8 @@ export function NodeMonitorPage() {
               取消
             </button>
             <button
-              type="button"
-              onClick={() => void handleAddVpsTarget()}
+              type="submit"
+              form="monitor-add-vps-form"
               data-testid="confirm-add-monitor-vps-btn"
               className="sx-btn sx-btn-primary px-3.5 py-1.5 text-xs"
             >
@@ -778,7 +778,14 @@ export function NodeMonitorPage() {
           </div>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="monitor-add-vps-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleAddVpsTarget()
+          }}
+          className="space-y-3"
+        >
           {vpsError && (
             <div role="alert" className="rounded-lg border border-[var(--red)]/30 bg-[var(--red-bg)] text-[var(--red-ink)] px-3 py-2 text-xs">
               {vpsError}
@@ -820,7 +827,7 @@ export function NodeMonitorPage() {
               />
             </div>
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Auto-Switch Policy Modal */}
@@ -836,8 +843,8 @@ export function NodeMonitorPage() {
               取消
             </button>
             <button
-              type="button"
-              onClick={() => void handleSavePolicy()}
+              type="submit"
+              form="monitor-policy-form"
               className="sx-btn sx-btn-primary px-3.5 py-1.5 text-xs"
             >
               保存策略
@@ -846,7 +853,14 @@ export function NodeMonitorPage() {
         }
       >
         {policyDraft && (
-          <div className="space-y-3">
+          <form
+            id="monitor-policy-form"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void handleSavePolicy()
+            }}
+            className="space-y-3"
+          >
             {policyError && (
               <div role="alert" className="rounded-lg border border-[var(--red)]/30 bg-[var(--red-bg)] text-[var(--red-ink)] px-3 py-2 text-xs">
                 {policyError}
@@ -928,7 +942,7 @@ export function NodeMonitorPage() {
                 className="sx-input text-xs font-mono"
               />
             </div>
-          </div>
+          </form>
         )}
       </Modal>
     </div>

@@ -1143,7 +1143,7 @@ export function TrafficStatsPage() {
             </button>
             <button
               type="button"
-              className="sx-btn sx-pressable bg-[var(--red)] text-white border-transparent hover:opacity-90"
+              className="sx-btn sx-pressable bg-[var(--red-solid)] text-white border-transparent hover:opacity-90"
               onClick={() => void handleConfirmClear()}
               disabled={clearing}
             >

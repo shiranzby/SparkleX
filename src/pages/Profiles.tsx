@@ -158,7 +158,7 @@ function SparkleProfileMeter({
             title="点击切换 到期时间 / 更新时间"
             className={`shrink-0 px-2 py-0.5 rounded-md text-[13px] border-0 cursor-pointer transition-colors ${
               isCurrent
-                ? 'bg-white/15 hover:bg-white/25 text-white'
+                ? 'bg-[var(--brand-ink)]/15 hover:bg-[var(--brand-ink)]/25 text-[var(--brand-ink)]'
                 : expiry.expired && !showUpdated
                   ? 'bg-[var(--red-bg)] text-[var(--red-ink)] font-medium'
                   : 'bg-[var(--surface-2)] hover:bg-[var(--soft)] text-[var(--ink-2)]'
@@ -172,7 +172,7 @@ function SparkleProfileMeter({
             key="date"
             className={`shrink-0 px-2 py-0.5 rounded-md text-[13px] ${
               isCurrent
-                ? 'bg-white/15 text-white'
+                ? 'bg-[var(--brand-ink)]/15 text-[var(--brand-ink)]'
                 : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
             }`}
           >
@@ -186,7 +186,7 @@ function SparkleProfileMeter({
       {(showTrafficText || showUpdatedAt) && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2 ${
-            isCurrent ? 'text-white/95' : 'text-[var(--ink-2)]'
+            isCurrent ? 'text-[var(--brand-ink)]' : 'text-[var(--ink-2)]'
           }`}
         >
           {reverseInline ? [dateNode, trafficNode] : [trafficNode, dateNode]}
@@ -960,7 +960,7 @@ export function ProfilesPage() {
                     aria-label={`拖拽排序 ${p.name}`}
                     onClick={(e) => e.stopPropagation()}
                     className={`cursor-grab active:cursor-grabbing shrink-0 p-0.5 rounded border-0 bg-transparent touch-none ${
-                      active ? 'text-white/75 hover:text-white' : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                      active ? 'text-[var(--brand-ink)]/85 hover:text-[var(--brand-ink)]' : 'text-[var(--muted)] hover:text-[var(--ink)]'
                     }`}
                     title="按住拖拽调整排序"
                   >
@@ -983,7 +983,7 @@ export function ProfilesPage() {
                         }}
                         className={`w-8 h-8 inline-flex items-center justify-center rounded-lg border-0 cursor-pointer transition-colors ${
                           active
-                            ? 'bg-white/15 hover:bg-white/25 text-white'
+                            ? 'bg-[var(--brand-ink)]/15 hover:bg-[var(--brand-ink)]/25 text-[var(--brand-ink)]'
                             : 'bg-[var(--surface-2)] hover:bg-[var(--soft)] text-[var(--ink-2)]'
                         }`}
                         title="更新订阅"
@@ -1007,7 +1007,7 @@ export function ProfilesPage() {
                         }}
                         className={`w-8 h-8 flex items-center justify-center rounded-lg border-0 cursor-pointer transition-colors ${
                           active
-                            ? 'bg-white/15 hover:bg-white/25 text-white'
+                            ? 'bg-[var(--brand-ink)]/15 hover:bg-[var(--brand-ink)]/25 text-[var(--brand-ink)]'
                             : 'bg-transparent hover:bg-[var(--red-bg)] text-[var(--red-ink)]'
                         }`}
                         title="删除订阅"
@@ -1220,7 +1220,7 @@ export function ProfilesPage() {
                                 }}
                                 className={`font-bold text-[16px] leading-snug truncate max-w-full text-left bg-transparent border-0 p-0 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 ${
                                   active
-                                    ? 'text-white focus-visible:ring-white/90'
+                                    ? 'text-[var(--brand-ink)] focus-visible:ring-[var(--brand-ink)]/90'
                                     : 'text-[var(--ink)] focus-visible:ring-[var(--brand)]'
                                 }`}
                               >
@@ -1228,7 +1228,7 @@ export function ProfilesPage() {
                               </button>
                             </h3>
                             {active && (
-                              <span className="inline-flex items-center leading-none text-[11px] px-2 py-0.5 rounded-full bg-white/20 text-white font-semibold shrink-0">
+                              <span className="inline-flex items-center leading-none text-[11px] px-2 py-0.5 rounded-full bg-[var(--brand-ink)]/20 text-[var(--brand-ink)] font-semibold shrink-0">
                                 当前使用
                               </span>
                             )}
@@ -1236,7 +1236,7 @@ export function ProfilesPage() {
                               <span
                                 className={`inline-flex items-center leading-none text-[10px] px-1.5 py-0.5 rounded-full shrink-0 ${
                                   active
-                                    ? 'bg-white/15 text-white'
+                                    ? 'bg-[var(--brand-ink)]/15 text-[var(--brand-ink)]'
                                     : 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
                                 }`}
                                 title="此订阅更新时将通过本地代理拉取"
@@ -1283,7 +1283,7 @@ export function ProfilesPage() {
                       <div
                         key={fid}
                         className={`text-xs truncate ${
-                          active ? 'text-white/80' : 'text-[var(--muted)]'
+                          active ? 'text-[var(--brand-ink)]/90' : 'text-[var(--muted)]'
                         }`}
                       >
                         {p.url || '本地 YAML 导入'}
@@ -1295,7 +1295,7 @@ export function ProfilesPage() {
                         key={fid}
                         className={`rounded-lg px-2.5 py-1.5 flex flex-wrap gap-2.5 text-xs num ${
                           active
-                            ? 'bg-white/15 text-white'
+                            ? 'bg-[var(--brand-ink)]/15 text-[var(--brand-ink)]'
                             : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
                         }`}
                       >
@@ -1366,7 +1366,7 @@ export function ProfilesPage() {
                     <div key="grip-bar" className="flex items-center justify-between gap-2">
                       {dragGripBtn}
                       {active && (
-                        <span className="inline-flex items-center leading-none text-[11px] px-2 py-0.5 rounded-full bg-white/20 text-white font-semibold shrink-0">
+                        <span className="inline-flex items-center leading-none text-[11px] px-2 py-0.5 rounded-full bg-[var(--brand-ink)]/20 text-[var(--brand-ink)] font-semibold shrink-0">
                           当前使用
                         </span>
                       )}
@@ -1399,17 +1399,24 @@ export function ProfilesPage() {
               取消
             </button>
             <button
-              type="button"
+              type="submit"
+              form="profile-import-form"
               disabled={busy}
               className="sx-btn sx-btn-primary"
-              onClick={() => void handleImport()}
             >
               {busy ? '导入校验中...' : '确认导入'}
             </button>
           </>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="profile-import-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void handleImport()
+          }}
+          className="space-y-3"
+        >
           <SegmentedTabs<'url' | 'yaml'>
             role="group"
             ariaLabel="订阅导入方式"
@@ -1465,7 +1472,7 @@ export function ProfilesPage() {
               />
             </div>
           )}
-        </div>
+        </form>
       </Modal>
 
       {/* Edit Profile Info Modal */}
@@ -1480,17 +1487,24 @@ export function ProfilesPage() {
               取消
             </button>
             <button
-              type="button"
+              type="submit"
+              form="profile-edit-info-form"
               disabled={busy || !editInfoName.trim()}
               className="sx-btn sx-btn-primary"
-              onClick={() => void saveEditInfo()}
             >
               保存信息
             </button>
           </>
         }
       >
-        <div className="space-y-3">
+        <form
+          id="profile-edit-info-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (editInfoName.trim()) void saveEditInfo()
+          }}
+          className="space-y-3"
+        >
           <div>
             <label className="block text-xs text-[var(--muted)] mb-1">订阅名称</label>
             <input
@@ -1539,7 +1553,7 @@ export function ProfilesPage() {
               onChange={(e) => setEditInfoInterval(e.target.value)}
             />
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Offline SVG QR Code Modal */}
