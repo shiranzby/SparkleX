@@ -2225,6 +2225,8 @@ function buildMockOverlayMeshSnapshot(): OverlayMeshSnapshot {
     managedEasytierPid: managedRunning ? 24180 : null,
     cliPreview: buildMockOverlayCliPreview(mockOverlayMeshConfig),
     socks5BindWarning: MOCK_SOCKS5_BIND_WARNING,
+    windowsNetworkProfile: 'private',
+    firewallLoopbackCommand: `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block LAN" dir=in action=block protocol=TCP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=localsubnet`,
     peers: [
       {
         id: 'ts-node-1',

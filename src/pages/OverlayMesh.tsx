@@ -1,6 +1,8 @@
 import {
   Activity,
   AlertTriangle,
+  Check,
+  Copy,
   Eye,
   EyeOff,
   Play,
@@ -13,10 +15,12 @@ import {
   Waypoints
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Modal } from '../components/Modal'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { useDocumentVisible } from '../hooks/useDocumentVisible'
 import { api } from '../services/api'
+import { copyTextWithFallback } from '../utils/clipboard'
 import {
   getCachedOverlayMesh,
   invalidateRulesRuntimeCache,
@@ -73,6 +77,11 @@ export function OverlayMeshPage() {
   const [pingingId, setPingingId] = useState<string | null>(null)
   const [previewRules, setPreviewRules] = useState<string[]>(initialSnap?.injectedRulesPreview ?? [])
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [copiedFirewall, setCopiedFirewall] = useState(false)
+  const [pendingPublicConfirm, setPendingPublicConfirm] = useState<{
+    cfg: OverlayMeshConfig
+    forceParsePortText: boolean
+  } | null>(null)
 
   const dirtyRef = useRef(false)
   dirtyRef.current = dirty
@@ -152,7 +161,11 @@ export function OverlayMeshPage() {
     [draft, requestRulesPreview]
   )
 
-  const handleSave = async (overrideCfg?: OverlayMeshConfig, forceParsePortText = false) => {
+  const handleSave = async (
+    overrideCfg?: OverlayMeshConfig,
+    forceParsePortText = false,
+    skipPublicConfirm = false
+  ) => {
     if (savingRef.current) return
     const baseCfg = overrideCfg ?? draft
     if (!baseCfg) return
@@ -160,6 +173,15 @@ export function OverlayMeshPage() {
       !overrideCfg || forceParsePortText ? Number(portText.trim()) : baseCfg.easytierSocks5Port
     if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65534) {
       setErrorMsg('EasyTier SOCKS5 监听端口必须为 1024–65534 之间的整数')
+      return
+    }
+    if (
+      !skipPublicConfirm &&
+      snap?.windowsNetworkProfile === 'public' &&
+      baseCfg.enabled &&
+      baseCfg.mode === 'single_tun_userspace'
+    ) {
+      setPendingPublicConfirm({ cfg: { ...baseCfg, easytierSocks5Port: parsedPort }, forceParsePortText })
       return
     }
     const reqId = ++pollSeqRef.current
@@ -333,6 +355,21 @@ export function OverlayMeshPage() {
 
   const detectedNicCount =
     (snap?.detectedEasytierNics.length ?? 0) + (snap?.detectedTailscaleNics.length ?? 0)
+  const firewallCmd =
+    snap?.firewallLoopbackCommand ||
+    `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block LAN" dir=in action=block protocol=TCP localport=${previewPort} remoteip=localsubnet`
+  const netProfileMeta = (() => {
+    switch (snap?.windowsNetworkProfile) {
+      case 'public':
+        return { label: '公共网络（高风险）', cls: 'bg-[var(--red-bg)] text-[var(--red-ink)]' }
+      case 'private':
+        return { label: '专用网络', cls: 'bg-[var(--green-bg)] text-[var(--green-ink)]' }
+      case 'domain':
+        return { label: '域网络', cls: 'bg-[var(--brand-soft)] text-[var(--brand-text)]' }
+      default:
+        return { label: '未知网络', cls: 'bg-[var(--surface-2)] text-[var(--muted)]' }
+    }
+  })()
 
   return (
     <div className="space-y-4" data-testid="overlay-mesh-page">
@@ -563,6 +600,48 @@ export function OverlayMeshPage() {
               {snap?.socks5BindWarning ||
                 '注意：easytier-core --socks5 <port> 仅接受纯端口号（不支持 ip:port），默认无鉴权监听全网卡 0.0.0.0:<port>；请在公共局域网使用 Windows 防火墙仅放行本机回环或受信任来源。'}
             </span>
+          </div>
+
+          <div
+            data-testid="overlay-firewall-card"
+            className="rounded-xl border border-[var(--line)] bg-[var(--surface-2)]/55 p-3 space-y-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium text-[var(--ink)]">防火墙局域网隔离建议</span>
+                <span
+                  data-testid="overlay-net-profile-badge"
+                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${netProfileMeta.cls}`}
+                >
+                  {netProfileMeta.label}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="overlay-copy-firewall-btn"
+                className="sx-btn text-[11px] min-h-[26px] px-2.5 py-0.5"
+                onClick={() => {
+                  void copyTextWithFallback(firewallCmd).then((ok) => {
+                    if (ok) {
+                      setCopiedFirewall(true)
+                      notify('ok', '已复制 Windows 防火墙阻断局域网访问命令')
+                      window.setTimeout(() => setCopiedFirewall(false), 1600)
+                    } else {
+                      notify('info', '请手动复制上方防火墙命令并以管理员身份执行')
+                    }
+                  })
+                }}
+              >
+                {copiedFirewall ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedFirewall ? '已复制' : '复制命令'}</span>
+              </button>
+            </div>
+            <pre className="text-[11px] font-mono text-[var(--ink-2)] whitespace-pre-wrap break-all m-0">
+              {firewallCmd}
+            </pre>
+            <div className="text-[10px] text-[var(--muted)]">
+              以管理员权限运行以上命令，可阻止局域网其他设备连接无鉴权的 EasyTier SOCKS5 端口（仅本机回环可用）。
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -994,6 +1073,46 @@ export function OverlayMeshPage() {
           {previewRules.length > 0 ? previewRules.join('\n') : '# 当前未启用异地组网规则注入'}
         </pre>
       </section>
+      <Modal
+        open={pendingPublicConfirm !== null}
+        title="公共网络高风险暴露确认"
+        subtitle="当前 Windows 网络配置包含公共网络 (Public)"
+        onClose={() => setPendingPublicConfirm(null)}
+        widthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              className="sx-btn"
+              onClick={() => setPendingPublicConfirm(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              data-testid="overlay-confirm-public-btn"
+              className="sx-btn bg-[var(--red)] text-white border-transparent hover:opacity-90"
+              onClick={() => {
+                if (!pendingPublicConfirm) return
+                const { cfg: nextCfg, forceParsePortText } = pendingPublicConfirm
+                setPendingPublicConfirm(null)
+                void handleSave(nextCfg, forceParsePortText, true)
+              }}
+            >
+              我已了解风险，继续启用
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-2 text-xs text-[var(--ink-2)] leading-relaxed" data-testid="overlay-public-net-modal">
+          <p>
+            Mode A 的 <code className="font-mono">--socks5</code> 参数默认监听 <code className="font-mono">0.0.0.0:{pendingPublicConfirm?.cfg.easytierSocks5Port ?? previewPort}</code> 且无认证。在公共 Wi-Fi 或不可信局域网中可能被他人接入。
+          </p>
+          <p className="text-[var(--amber-ink)]">
+            强烈建议先点击页面上的「复制命令」并在管理员终端执行防火墙阻断规则，仅允许本机回环访问。
+          </p>
+        </div>
+      </Modal>
     </div>
   )
 }

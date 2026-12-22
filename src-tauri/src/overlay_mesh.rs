@@ -28,6 +28,64 @@ const EASYTIER_PROCESSES: &[&str] = &["easytier-core.exe", "easytier-gui.exe"];
 const PING_TIMEOUT: Duration = Duration::from_secs(3);
 const TAILSCALE_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
+pub fn build_mode_a_firewall_command(port: u16) -> String {
+    let safe_port = if (1024..=65534).contains(&port) {
+        port
+    } else {
+        DEFAULT_OVERLAY_SOCKS5_PORT
+    };
+    format!(
+        r#"netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block LAN" dir=in action=block protocol=TCP localport={} remoteip=localsubnet"#,
+        safe_port
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub fn detect_windows_network_profile() -> String {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let Ok(profiles_key) = hklm.open_subkey_with_flags(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList\Profiles",
+        KEY_READ,
+    ) else {
+        return "unknown".to_string();
+    };
+    let mut saw_private = false;
+    let mut saw_domain = false;
+    let mut saw_public = false;
+    for name in profiles_key.enum_keys().flatten().take(32) {
+        let Ok(sub) = profiles_key.open_subkey_with_flags(&name, KEY_READ) else {
+            continue;
+        };
+        let cat: u32 = match sub.get_value("Category") {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        match cat {
+            0 => saw_public = true,
+            1 => saw_private = true,
+            2 => saw_domain = true,
+            _ => {}
+        }
+    }
+    if saw_public {
+        "public".to_string()
+    } else if saw_domain {
+        "domain".to_string()
+    } else if saw_private {
+        "private".to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_windows_network_profile() -> String {
+    "unknown".to_string()
+}
+
 pub fn load_overlay_mesh_config(base: &Path) -> OverlayMeshConfig {
     let p = base.join(OVERLAY_MESH_FILE);
     let mut cfg = fs::read_to_string(&p)
@@ -790,6 +848,8 @@ impl OverlayMeshManager {
         let cli_preview = build_easytier_cli_args(&cfg)
             .map(|(_, p)| p)
             .unwrap_or_default();
+        let firewall_loopback_command = build_mode_a_firewall_command(cfg.easytier_socks5_port);
+        let windows_network_profile = detect_windows_network_profile();
         let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
 
         OverlayMeshSnapshot {
@@ -805,6 +865,8 @@ impl OverlayMeshManager {
             managed_easytier_pid: managed_pid,
             cli_preview,
             socks5_bind_warning: SOCKS5_BIND_WARNING.to_string(),
+            windows_network_profile,
+            firewall_loopback_command,
             peers,
             last_error,
         }
@@ -879,5 +941,15 @@ mod tests {
         let mut bad_secret = OverlayMeshConfig::default();
         bad_secret.easytier_network_secret = " --evil".to_string();
         assert!(build_easytier_cli_args(&bad_secret).is_err());
+    }
+
+    #[test]
+    fn firewall_command_sanitizes_port_and_network_profile_is_known_enum() {
+        let cmd = build_mode_a_firewall_command(18902);
+        assert!(cmd.contains("localport=18902"));
+        assert!(cmd.contains("remoteip=localsubnet"));
+        assert!(build_mode_a_firewall_command(80).contains(&format!("localport={}", DEFAULT_OVERLAY_SOCKS5_PORT)));
+        let profile = detect_windows_network_profile();
+        assert!(matches!(profile.as_str(), "public" | "private" | "domain" | "unknown"));
     }
 }

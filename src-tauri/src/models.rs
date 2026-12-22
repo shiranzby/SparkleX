@@ -2147,6 +2147,10 @@ pub struct OverlayMeshSnapshot {
     pub managed_easytier_pid: Option<u32>,
     pub cli_preview: String,
     pub socks5_bind_warning: String,
+    #[serde(default)]
+    pub windows_network_profile: String,
+    #[serde(default)]
+    pub firewall_loopback_command: String,
     pub peers: Vec<OverlayPeerItem>,
     pub injected_rules_preview: Vec<String>,
     pub last_error: Option<String>,

@@ -5193,6 +5193,8 @@ describe('SparkleX core UI & interactions', () => {
       await waitFor(() => {
         expect(view.queryByRole('alert')).toBeNull()
       })
+      expect(view.getByTestId('overlay-firewall-card').textContent).toContain('remoteip=localsubnet')
+      expect(view.getByTestId('overlay-copy-firewall-btn')).toBeTruthy()
 
       // Peer TCP ping succeeds on Tailscale virtual IP
       fireEvent.click(view.getByTestId('overlay-ping-btn-ts-node-1'))
@@ -5205,6 +5207,32 @@ describe('SparkleX core UI & interactions', () => {
       ).toBe(0)
     } finally {
       view.unmount()
+    }
+
+    // Public network profile requires explicit modal confirmation before enabling Mode A
+    const origSnapFn = api.getOverlayMeshSnapshot.bind(api)
+    const pubSpy = vi.spyOn(api, 'getOverlayMeshSnapshot').mockImplementation(async () => {
+      const s = await origSnapFn()
+      return {
+        ...s,
+        windowsNetworkProfile: 'public',
+        config: { ...s.config, enabled: true, mode: 'single_tun_userspace' }
+      }
+    })
+    try {
+      const pubView = render(<OverlayMeshPage />)
+      await waitFor(() => {
+        expect(pubView.getByTestId('overlay-net-profile-badge').textContent).toContain('公共网络')
+      })
+      fireEvent.click(pubView.getByTestId('overlay-save-btn'))
+      expect(await pubView.findByTestId('overlay-public-net-modal')).toBeInTheDocument()
+      fireEvent.click(pubView.getByTestId('overlay-confirm-public-btn'))
+      await waitFor(() => {
+        expect(pubView.queryByTestId('overlay-public-net-modal')).toBeNull()
+      })
+      pubView.unmount()
+    } finally {
+      pubSpy.mockRestore()
     }
 
     const onChange = vi.fn()

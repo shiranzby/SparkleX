@@ -1529,6 +1529,8 @@ export interface OverlayMeshSnapshot {
   managedEasytierPid: number | null
   cliPreview: string
   socks5BindWarning: string
+  windowsNetworkProfile?: 'public' | 'private' | 'domain' | 'unknown' | string
+  firewallLoopbackCommand?: string
   peers: OverlayPeerItem[]
   injectedRulesPreview: string[]
   lastError: string | null
