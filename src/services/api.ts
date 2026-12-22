@@ -18,6 +18,8 @@ import {
   type CustomFontMeta,
   type DeepNetProbesReport,
   type DnsHijackReport,
+  type DnsQueryResponse,
+  type DnsQueryType,
   type EgressAiProbeReport,
   type ExitIpInfo,
   type FontInventory,
@@ -41,6 +43,7 @@ import {
   type ProxyPoolConfig,
   type ProxyProviderView,
   type RepairSnapshotMeta,
+  type RuleMatchResult,
   type RuleProviderView,
   type RunningProcessInfo,
   type ServiceStatusSnapshot,
@@ -2320,6 +2323,77 @@ export const api = {
       })
     }
     mockOverrideRendered[`${overrideId}--${profileId}`] = renderedYaml
+  },
+
+  async simulateRuleMatch(query: {
+    host?: string | null
+    ip?: string | null
+    process?: string | null
+    dstPort?: number | null
+  }): Promise<RuleMatchResult> {
+    if (isTauriEnv()) {
+      return tauriInvoke('simulate_rule_match_cmd', {
+        host: query.host ?? null,
+        ip: query.ip ?? null,
+        process: query.process ?? null,
+        dstPort: query.dstPort ?? null
+      })
+    }
+    if (query.host?.toLowerCase().includes('openai.com')) {
+      return {
+        matched: true,
+        ruleIndex: 0,
+        ruleLine: 'DOMAIN-SUFFIX,openai.com,PROXY',
+        ruleType: 'DOMAIN-SUFFIX',
+        payload: 'openai.com',
+        target: 'PROXY',
+        reason: `域名 ${query.host} 匹配后缀 .openai.com`,
+        skippedDynamicRules: 0
+      }
+    }
+    if (query.ip?.startsWith('192.168.')) {
+      return {
+        matched: true,
+        ruleIndex: 1,
+        ruleLine: 'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
+        ruleType: 'IP-CIDR',
+        payload: '192.168.0.0/16',
+        target: 'DIRECT',
+        reason: `IP ${query.ip} 落入网段 192.168.0.0/16`,
+        skippedDynamicRules: 0
+      }
+    }
+    return {
+      matched: true,
+      ruleIndex: 9,
+      ruleLine: 'MATCH,PROXY',
+      ruleType: 'MATCH',
+      payload: null,
+      target: 'PROXY',
+      reason: '命中兜底规则 MATCH',
+      skippedDynamicRules: 1
+    }
+  },
+
+  async queryMihomoDns(name: string, qtype: DnsQueryType): Promise<DnsQueryResponse> {
+    if (isTauriEnv()) {
+      return tauriInvoke('query_mihomo_dns_cmd', { name, qtype })
+    }
+    const clean = name.trim().toLowerCase()
+    return {
+      status: 0,
+      question: clean,
+      qtype,
+      answers: [
+        {
+          name: `${clean}.`,
+          rtype: qtype,
+          ttl: 120,
+          data: qtype === 'AAAA' ? '2001:db8::10' : qtype === 'TXT' ? '"v=spf1 -all"' : '192.0.2.10'
+        }
+      ],
+      elapsedMs: 12
+    }
   }
 }
 

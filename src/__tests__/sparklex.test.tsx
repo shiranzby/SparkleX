@@ -6787,4 +6787,43 @@ describe('SparkleX core UI & interactions', () => {
       useAppStore.setState({ settings: prevSettings, page: prevPage })
     }
   })
+
+  it('Round 56: RuleMatchSimulatorCard in RulesPage and DnsQueryWorkbenchCard in ToolboxPage validate inputs and show structured results', async () => {
+    const prevSettings = useAppStore.getState().settings
+    try {
+      await useAppStore.getState().bootstrap()
+      const { RulesPage } = await import('../pages/Rules')
+      const { ToolboxPage } = await import('../pages/Toolbox')
+
+      // 1. RulesPage rule-match simulator
+      const rv = render(<RulesPage />)
+      expect(await rv.findByTestId('rule-match-simulator-card')).toBeInTheDocument()
+      fireEvent.click(rv.getByTestId('rule-sim-submit'))
+      expect(await rv.findByTestId('rule-sim-error')).toHaveAttribute('role', 'alert')
+
+      fireEvent.change(rv.getByTestId('rule-sim-host'), { target: { value: 'api.openai.com' } })
+      fireEvent.click(rv.getByTestId('rule-sim-submit'))
+      const resBox = await rv.findByTestId('rule-sim-result')
+      expect(resBox).toHaveTextContent('PROXY')
+      expect(resBox).toHaveTextContent('DOMAIN-SUFFIX,openai.com,PROXY')
+      rv.unmount()
+
+      // 2. ToolboxPage DNS query workbench
+      const tv = render(<ToolboxPage />)
+      expect(await tv.findByTestId('dns-query-workbench-card')).toBeInTheDocument()
+      fireEvent.change(tv.getByTestId('dns-wb-domain'), { target: { value: 'bad domain!' } })
+      fireEvent.click(tv.getByTestId('dns-wb-submit'))
+      expect(await tv.findByTestId('dns-wb-error')).toHaveAttribute('role', 'alert')
+
+      fireEvent.change(tv.getByTestId('dns-wb-domain'), { target: { value: 'example.com' } })
+      fireEvent.click(tv.getByRole('button', { name: 'AAAA' }))
+      fireEvent.click(tv.getByTestId('dns-wb-submit'))
+      const dnsRes = await tv.findByTestId('dns-wb-result')
+      expect(dnsRes).toHaveTextContent('NOERROR')
+      expect(dnsRes).toHaveTextContent('2001:db8::10')
+      tv.unmount()
+    } finally {
+      useAppStore.setState({ settings: prevSettings })
+    }
+  })
 })

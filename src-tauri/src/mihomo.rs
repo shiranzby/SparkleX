@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use serde::{Deserialize, Serialize};
 
 use crate::models::{
     AppSettings, CloseConnectionsResult, ConnectionItem, CoreReleaseCheck, CoreStatus,
@@ -1664,6 +1665,140 @@ pub async fn check_latest_mihomo_release(
     parse_mihomo_release_json(&json, current_version, if is_alpha { "alpha" } else { "stable" })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsQueryAnswer {
+    pub name: String,
+    pub rtype: String,
+    pub ttl: u32,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsQueryResponse {
+    pub status: u32,
+    pub question: String,
+    pub qtype: String,
+    pub answers: Vec<DnsQueryAnswer>,
+    pub elapsed_ms: u64,
+}
+
+pub fn validate_dns_query_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return Err("DNS 查询域名长度必须为 1–253 字符".to_string());
+    }
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err("DNS 域名标签长度非法（1–63 字符）".to_string());
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err("DNS 域名标签不能以 '-' 开头或结尾".to_string());
+        }
+        if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("DNS 查询域名仅允许 ASCII 字母、数字、'-' 与 '.'".to_string());
+        }
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+pub fn validate_dns_qtype(qtype: &str) -> Result<String, String> {
+    let up = qtype.trim().to_ascii_uppercase();
+    match up.as_str() {
+        "A" | "AAAA" | "CNAME" | "TXT" | "MX" | "HTTPS" => Ok(up),
+        _ => Err(format!("不支持的 DNS 记录类型: {}（仅允许 A/AAAA/CNAME/TXT/MX/HTTPS）", qtype)),
+    }
+}
+
+fn dns_type_code_to_name(code: u32, fallback: &str) -> String {
+    match code {
+        1 => "A".to_string(),
+        5 => "CNAME".to_string(),
+        15 => "MX".to_string(),
+        16 => "TXT".to_string(),
+        28 => "AAAA".to_string(),
+        65 => "HTTPS".to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+pub fn parse_mihomo_dns_json(
+    json: &serde_json::Value,
+    question: &str,
+    qtype: &str,
+    elapsed_ms: u64,
+) -> DnsQueryResponse {
+    let status = json.get("Status").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let answers = json
+        .get("Answer")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|item| {
+                    let t_code = item.get("type").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    DnsQueryAnswer {
+                        name: item.get("name").and_then(|v| v.as_str()).unwrap_or(question).to_string(),
+                        rtype: dns_type_code_to_name(t_code, qtype),
+                        ttl: item.get("TTL").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                        data: item.get("data").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    DnsQueryResponse {
+        status,
+        question: question.to_string(),
+        qtype: qtype.to_string(),
+        answers,
+        elapsed_ms,
+    }
+}
+
+pub async fn query_mihomo_dns(
+    client: &Client,
+    settings: &AppSettings,
+    name: &str,
+    qtype: &str,
+) -> Result<DnsQueryResponse, String> {
+    const MAX_DNS_RESP_BYTES: usize = 1024 * 1024;
+    let clean_name = validate_dns_query_name(name)?;
+    let clean_type = validate_dns_qtype(qtype)?;
+    let url = format!(
+        "http://127.0.0.1:{}/dns/query?name={}&type={}",
+        settings.controller_port, clean_name, clean_type
+    );
+    let started = std::time::Instant::now();
+    let mut resp = build_controller_request(client, Method::GET, &url, &settings.controller_secret)?
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| humanize_controller_err(&e, settings.controller_port, "DNS 查询"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Mihomo /dns/query 返回状态 {}", resp.status()));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| "读取 DNS 查询响应失败".to_string())?
+    {
+        if body.len().saturating_add(chunk.len()) > MAX_DNS_RESP_BYTES {
+            return Err("DNS 查询响应体超过 1 MiB 安全上限".to_string());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let json: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| "解析 DNS 查询响应 JSON 失败".to_string())?;
+    Ok(parse_mihomo_dns_json(
+        &json,
+        &clean_name,
+        &clean_type,
+        started.elapsed().as_millis() as u64,
+    ))
+}
+
 #[cfg(test)]
 pub(crate) mod test_doubles {
     use std::fs;
@@ -2395,5 +2530,31 @@ mod tests {
         assert!(!alpha_rel.has_update);
         assert_eq!(alpha_rel.release_url, "https://github.com/MetaCubeX/mihomo/releases");
         assert!(alpha_rel.download_url.is_none());
+    }
+
+    #[test]
+    fn dns_query_validates_inputs_and_parses_mihomo_json() {
+        assert_eq!(validate_dns_query_name("Example.COM.").unwrap(), "example.com");
+        assert!(validate_dns_query_name("").is_err());
+        assert!(validate_dns_query_name("bad domain").is_err());
+        assert!(validate_dns_query_name("-bad.example.com").is_err());
+        assert!(validate_dns_query_name("a/b?c=1").is_err());
+        assert_eq!(validate_dns_qtype("aaaa").unwrap(), "AAAA");
+        assert!(validate_dns_qtype("ANY").is_err());
+        assert!(validate_dns_qtype("AXFR").is_err());
+
+        let json = serde_json::json!({
+            "Status": 0,
+            "Answer": [
+                { "name": "example.com.", "type": 1, "TTL": 120, "data": "93.184.216.34" },
+                { "name": "example.com.", "type": 28, "TTL": 120, "data": "2606:2800:220:1:248:1893:25c8:1946" }
+            ]
+        });
+        let parsed = parse_mihomo_dns_json(&json, "example.com", "A", 14);
+        assert_eq!(parsed.status, 0);
+        assert_eq!(parsed.answers.len(), 2);
+        assert_eq!(parsed.answers[0].rtype, "A");
+        assert_eq!(parsed.answers[1].rtype, "AAAA");
+        assert_eq!(parsed.elapsed_ms, 14);
     }
 }

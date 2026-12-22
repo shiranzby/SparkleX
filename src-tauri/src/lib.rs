@@ -670,6 +670,8 @@ pub fn run() {
             commands::reorder_overrides_cmd,
             commands::preview_overrides_diff_cmd,
             commands::save_override_rendered_yaml_cmd,
+            commands::simulate_rule_match_cmd,
+            commands::query_mihomo_dns_cmd,
         ]);
 
     match builder.build(tauri::generate_context!()) {

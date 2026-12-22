@@ -20,6 +20,7 @@ import { Virtuoso } from 'react-virtuoso'
 import { CSelect } from '../components/CSelect'
 import { useScrollParent } from '../components/Layout'
 import { OutboundTargetPicker } from '../components/OutboundTargetPicker'
+import { RuleMatchSimulatorCard } from '../components/RuleMatchSimulatorCard'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { usePointerReorder } from '../hooks/usePointerReorder'
@@ -1086,6 +1087,8 @@ export function RulesPage() {
           )}
         </div>
       )}
+
+      <RuleMatchSimulatorCard />
     </div>
   )
 }

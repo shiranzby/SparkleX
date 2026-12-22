@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -2595,6 +2596,223 @@ pub fn parse_rules_from_yaml_text(raw_yaml: &str) -> Vec<ParsedRuleRow> {
     out
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleMatchQuery {
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub ip: Option<String>,
+    #[serde(default)]
+    pub process: Option<String>,
+    #[serde(default)]
+    pub dst_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleMatchResult {
+    pub matched: bool,
+    pub rule_index: Option<usize>,
+    pub rule_line: Option<String>,
+    pub rule_type: Option<String>,
+    pub payload: Option<String>,
+    pub target: Option<String>,
+    pub reason: String,
+    pub skipped_dynamic_rules: usize,
+}
+
+/// Iterative glob matcher supporting `*` and `?` (ASCII case-insensitive, zero ReDoS).
+fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
+    let p: Vec<u8> = pattern.to_ascii_lowercase().into_bytes();
+    let t: Vec<u8> = text.to_ascii_lowercase().into_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_idx = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn ip_matches_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
+    let Some((net_s, prefix_s)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let Ok(net_ip) = net_s.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_s.trim().parse::<u8>() else {
+        return false;
+    };
+    match (ip, net_ip) {
+        (std::net::IpAddr::V4(a), std::net::IpAddr::V4(b)) => {
+            if prefix > 32 {
+                return false;
+            }
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u32::MAX << (32 - prefix);
+            (u32::from(a) & mask) == (u32::from(b) & mask)
+        }
+        (std::net::IpAddr::V6(a), std::net::IpAddr::V6(b)) => {
+            if prefix > 128 {
+                return false;
+            }
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u128::MAX << (128 - prefix);
+            (u128::from(a) & mask) == (u128::from(b) & mask)
+        }
+        _ => false,
+    }
+}
+
+pub fn simulate_rule_match(raw_yaml: &str, query: &RuleMatchQuery) -> Result<RuleMatchResult, String> {
+    let host = query
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('.').to_ascii_lowercase());
+    let ip_addr = match query.ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(
+            s.parse::<std::net::IpAddr>()
+                .map_err(|_| format!("目标 IP 格式无效: {}", s))?,
+        ),
+        None => None,
+    };
+    let proc_raw = query
+        .process
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let proc_norm_path = proc_raw.map(|p| p.replace('/', "\\").to_ascii_lowercase());
+    let proc_name = proc_norm_path
+        .as_deref()
+        .map(|p| p.rsplit('\\').next().unwrap_or(p).to_string());
+
+    if host.is_none() && ip_addr.is_none() && proc_raw.is_none() && query.dst_port.is_none() {
+        return Err("请至少提供域名、IP、进程名或目标端口之一".to_string());
+    }
+
+    let rules = parse_rules_from_yaml_text(raw_yaml);
+    let mut skipped_dynamic = 0usize;
+
+    for row in &rules {
+        let kind_up = row.kind.to_ascii_uppercase();
+        let payload = row.payload.trim();
+        let target_clean = row
+            .target
+            .split(',')
+            .next()
+            .unwrap_or(&row.target)
+            .trim()
+            .to_string();
+
+        let matched_reason: Option<String> = match kind_up.as_str() {
+            "DOMAIN" => host
+                .as_deref()
+                .filter(|h| h.eq_ignore_ascii_case(payload))
+                .map(|h| format!("域名 {} 精确匹配 DOMAIN,{}", h, payload)),
+            "DOMAIN-SUFFIX" => {
+                let suf = payload.trim_start_matches('.').to_ascii_lowercase();
+                host.as_deref()
+                    .filter(|h| !suf.is_empty() && (*h == suf || h.ends_with(&format!(".{}", suf))))
+                    .map(|h| format!("域名 {} 匹配后缀 .{}", h, suf))
+            }
+            "DOMAIN-KEYWORD" => {
+                let kw = payload.to_ascii_lowercase();
+                host.as_deref()
+                    .filter(|h| !kw.is_empty() && h.contains(&kw))
+                    .map(|h| format!("域名 {} 包含关键词 {}", h, payload))
+            }
+            "DOMAIN-WILDCARD" => host
+                .as_deref()
+                .filter(|h| !payload.is_empty() && wildcard_match_ci(payload, h))
+                .map(|h| format!("域名 {} 匹配通配符 {}", h, payload)),
+            "IP-CIDR" | "IP-CIDR6" => ip_addr
+                .filter(|addr| ip_matches_cidr(*addr, payload))
+                .map(|addr| format!("IP {} 落入网段 {}", addr, payload)),
+            "PROCESS-NAME" => proc_name
+                .as_deref()
+                .filter(|pn| pn.eq_ignore_ascii_case(payload))
+                .map(|pn| format!("进程名 {} 匹配 PROCESS-NAME,{}", pn, payload)),
+            "PROCESS-PATH" => {
+                let expected = payload.replace('/', "\\").to_ascii_lowercase();
+                proc_norm_path
+                    .as_deref()
+                    .filter(|pp| *pp == expected)
+                    .map(|_| format!("进程路径匹配 PROCESS-PATH,{}", payload))
+            }
+            "DST-PORT" => query.dst_port.and_then(|port| {
+                let ok = payload.split('/').any(|seg| {
+                    let s = seg.trim();
+                    if let Some((a, b)) = s.split_once('-') {
+                        if let (Ok(lo), Ok(hi)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
+                            return port >= lo && port <= hi;
+                        }
+                    }
+                    s.parse::<u16>().ok() == Some(port)
+                });
+                ok.then(|| format!("目标端口 {} 匹配 DST-PORT,{}", port, payload))
+            }),
+            "MATCH" => Some("命中兜底规则 MATCH".to_string()),
+            "RULE-SET" | "GEOIP" | "GEOSITE" | "DOMAIN-REGEX" | "PROCESS-PATH-REGEX" | "PROCESS-NAME-REGEX" => {
+                skipped_dynamic += 1;
+                None
+            }
+            _ => None,
+        };
+
+        if let Some(reason) = matched_reason {
+            return Ok(RuleMatchResult {
+                matched: true,
+                rule_index: Some(row.index),
+                rule_line: Some(row.raw.clone()),
+                rule_type: Some(kind_up),
+                payload: if payload.is_empty() { None } else { Some(payload.to_string()) },
+                target: Some(target_clean),
+                reason,
+                skipped_dynamic_rules: skipped_dynamic,
+            });
+        }
+    }
+
+    Ok(RuleMatchResult {
+        matched: false,
+        rule_index: None,
+        rule_line: None,
+        rule_type: None,
+        payload: None,
+        target: None,
+        reason: if skipped_dynamic > 0 {
+            format!("未命中静态规则；匹配前共跳过 {} 条动态规则（RULE-SET/GEOIP/GEOSITE/REGEX）", skipped_dynamic)
+        } else {
+            "未命中任何规则".to_string()
+        },
+        skipped_dynamic_rules: skipped_dynamic,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3350,6 +3568,71 @@ rules:
         assert_eq!(rows[3].kind, "MATCH");
         assert_eq!(rows[3].payload, "");
         assert_eq!(rows[3].target, "PROXY");
+    }
+
+    #[test]
+    fn simulate_rule_match_covers_domain_wildcard_cidr_process_port_match_and_skips() {
+        let yaml = r#"
+rules:
+  - RULE-SET,ads,REJECT
+  - DOMAIN,exact.example.test,DIRECT
+  - DOMAIN-SUFFIX,openai.com,PROXY
+  - DOMAIN-WILDCARD,*claude*,AI
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR6,fd00::/8,DIRECT,no-resolve
+  - PROCESS-NAME,Code.exe,DEV
+  - DST-PORT,8443,ALT
+  - MATCH,FALLBACK
+"#;
+        let r1 = simulate_rule_match(
+            yaml,
+            &RuleMatchQuery { host: Some("exact.example.test.".into()), ip: None, process: None, dst_port: None },
+        ).unwrap();
+        assert_eq!(r1.target.as_deref(), Some("DIRECT"));
+        assert_eq!(r1.skipped_dynamic_rules, 1);
+
+        let r2 = simulate_rule_match(
+            yaml,
+            &RuleMatchQuery { host: Some("api.openai.com".into()), ip: None, process: None, dst_port: None },
+        ).unwrap();
+        assert_eq!(r2.target.as_deref(), Some("PROXY"));
+
+        let r3 = simulate_rule_match(
+            yaml,
+            &RuleMatchQuery { host: Some("web.CLAUDE.ai".into()), ip: None, process: None, dst_port: None },
+        ).unwrap();
+        assert_eq!(r3.target.as_deref(), Some("AI"));
+
+        let r4 = simulate_rule_match(
+            yaml,
+            &RuleMatchQuery { host: None, ip: Some("192.168.10.2".into()), process: None, dst_port: None },
+        ).unwrap();
+        assert_eq!(r4.target.as_deref(), Some("DIRECT"));
+
+        let r5 = simulate_rule_match(
+            yaml,
+            &RuleMatchQuery { host: None, ip: Some("fd12::1".into()), process: None, dst_port: None },
+        ).unwrap();
+        assert_eq!(r5.target.as_deref(), Some("DIRECT"));
+
+        let r6 = simulate_rule_match(
+            yaml,
+            &RuleMatchQuery { host: None, ip: None, process: Some(r"C:\Apps\code.exe".into()), dst_port: None },
+        ).unwrap();
+        assert_eq!(r6.target.as_deref(), Some("DEV"));
+
+        let r7 = simulate_rule_match(
+            yaml,
+            &RuleMatchQuery { host: None, ip: None, process: None, dst_port: Some(8443) },
+        ).unwrap();
+        assert_eq!(r7.target.as_deref(), Some("ALT"));
+
+        let r8 = simulate_rule_match(
+            yaml,
+            &RuleMatchQuery { host: Some("unmatched.example.test".into()), ip: None, process: None, dst_port: None },
+        ).unwrap();
+        assert_eq!(r8.target.as_deref(), Some("FALLBACK"));
+        assert_eq!(r8.rule_type.as_deref(), Some("MATCH"));
     }
 
     #[test]

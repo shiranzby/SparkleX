@@ -20,6 +20,7 @@ import {
   Wrench,
   Zap
 } from 'lucide-react'
+import { DnsQueryWorkbenchCard } from '../components/DnsQueryWorkbenchCard'
 import { IpPureInspector } from '../components/IpPureInspector'
 import { ModuleCustomizerPopover } from '../components/ModuleCustomizerPopover'
 import { SegmentedTabs } from '../components/SegmentedTabs'
@@ -1345,6 +1346,8 @@ export function ToolboxPage() {
         scope="toolbox"
         onClose={() => setProbeCustomizerOpen(false)}
       />
+
+      <DnsQueryWorkbenchCard />
     </div>
   )
 }

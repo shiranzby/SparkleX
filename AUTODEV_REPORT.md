@@ -1,9 +1,13 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 11:13:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.7.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R85–R86（v0.7.0）工作区外观预设与 Ctrl+K 命令面板通过，继续推进 R87–R88（规则命中模拟器与 DNS 工作台）` ｜ 基线：`169 Rust 单测 + 7 隔离集成 + 75 Vitest + 380 CDP`
+> 最后更新：`2026-12-22 11:17:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.7.1`） ｜ 自主级别：`L3` ｜ 当前阶段：`R87–R88（v0.7.1）规则命中模拟器与 Mihomo DNS 工作台通过，继续推进 R89–R90（连接/日志/代理增强）` ｜ 基线：`171 Rust 单测 + 7 隔离集成 + 76 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R86）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R88）
+
+- **第 87–88 轮（已通过 · P1 · `v0.7.1`）：Rust 规则命中模拟器 + Mihomo `/dns/query` 查询工作台**
+  > 改动核心：`yaml_engine.rs` 新增 `RuleMatchQuery`/`RuleMatchResult` 与零 ReDoS 迭代通配符匹配 `simulate_rule_match`（覆盖 `DOMAIN`/`DOMAIN-SUFFIX`/`DOMAIN-KEYWORD`/`DOMAIN-WILDCARD`/`IP-CIDR`/`IP-CIDR6`/`PROCESS-NAME`/`PROCESS-PATH`/`DST-PORT`/`MATCH` 并统计跳过的动态规则）；`mihomo.rs` 新增 `DnsQueryAnswer`/`DnsQueryResponse`、`validate_dns_query_name`（1–253 ASCII 标签）、`validate_dns_qtype`（`A|AAAA|CNAME|TXT|MX|HTTPS` 白名单）及 5s/1 MiB 流式 `query_mihomo_dns`；`commands.rs`/`lib.rs` 注册 `simulate_rule_match_cmd`（合成生效运行时配置）与 `query_mihomo_dns_cmd`；新增独立组件 `RuleMatchSimulatorCard.tsx`（挂载 `Rules.tsx`）与 `DnsQueryWorkbenchCard.tsx`（挂载 `Toolbox.tsx`）及 `api.ts` mock 镜像
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`cargo test --lib` **171/171**、`pnpm typecheck` 0 错、`pnpm test` **76/76**（含 Round 56）、`pnpm build` 2.65s
 
 - **第 85–86 轮（已通过 · P1 · `v0.7.0`）：工作区/外观命名预设 + 白名单 JSON 导入/导出 + `Ctrl+K` `CommandPalette`**
   > 改动核心：新增 `src/utils/workspacePresets.ts`（3 项命名预设「经典纯净」「通透毛玻璃」「极简紧凑」，导出严格白名单外观/布局字段不含 `customCss`/路径/密钥，导入限 `<= 64 KiB` 并拒绝未知/敏感字段与非法色值/越界数值）；新增 Portal `src/components/CommandPalette.tsx` 并接入 `Layout.tsx` `Ctrl+K`/`Cmd+K`（IME 与弹窗打开守卫，覆盖 16 页导航、代理模式切换、内核启停、主题切换、复制代理环境变量，支持 `↑↓`/`Enter`/`Esc` 与焦点恢复）；`Settings.tsx` Tab 1 新增「工作区与外观预设」卡片与粘贴导入弹窗

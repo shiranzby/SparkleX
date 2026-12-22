@@ -2123,6 +2123,72 @@ pub async fn save_override_rendered_yaml_cmd(
 }
 
 #[tauri::command]
+pub fn simulate_rule_match_cmd(
+    host: Option<String>,
+    ip: Option<String>,
+    process: Option<String>,
+    dst_port: Option<u16>,
+    state: State<'_, AppState>,
+) -> Result<crate::yaml_engine::RuleMatchResult, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    let chains = load_chains(&base);
+    let rules = load_app_rules(&base);
+    let user_rules = load_user_rules(&base);
+    let store = load_profile_store(&base);
+    let raw = active_raw_yaml(&base, &store);
+    let overridden = crate::overrides::apply_active_overrides_to_yaml(
+        &base,
+        store.active_id.as_deref(),
+        raw.as_deref().unwrap_or(""),
+    )?
+    .0;
+    let pool_cfg = load_proxy_pool(&base);
+    let mux_cfg = load_link_aggregation_config(&base);
+    let overlay_cfg = load_overlay_mesh_config(&base);
+    let active_rate_bindings = state.rate_limiter.active_ports_map();
+    let eff = if overridden.trim().is_empty() {
+        None
+    } else {
+        Some(overridden.as_str())
+    };
+    let built = build_runtime_yaml_with_extensions(
+        eff,
+        &settings,
+        &chains,
+        &rules,
+        &user_rules,
+        &active_rate_bindings,
+        Some(&pool_cfg),
+        Some(&mux_cfg),
+        Some(&overlay_cfg),
+    )?;
+    crate::yaml_engine::simulate_rule_match(
+        &built.yaml_text,
+        &crate::yaml_engine::RuleMatchQuery {
+            host,
+            ip,
+            process,
+            dst_port,
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn query_mihomo_dns_cmd(
+    name: String,
+    qtype: String,
+    state: State<'_, AppState>,
+) -> Result<crate::mihomo::DnsQueryResponse, String> {
+    let base = app_data_dir();
+    let settings = load_settings(&base);
+    if !state.mihomo.status(&base, &settings).running {
+        return Err("托管 Mihomo 内核尚未运行，请先启动内核后再查询 /dns/query".to_string());
+    }
+    crate::mihomo::query_mihomo_dns(&state.mihomo.http_client, &settings, &name, &qtype).await
+}
+
+#[tauri::command]
 pub fn get_font_inventory_cmd() -> FontInventory {
     let base = app_data_dir();
     let _ = ensure_dirs(&base);
