@@ -1556,7 +1556,7 @@ pub fn build_runtime_yaml_with_extensions(
             tun_map.remove(&s("include-process"));
             tun_map.remove(&s("exclude-process"));
         }
-        // Prevent TUN self-capture of SparkleX direct probes & direct rate-limit relays.
+        // Prevent TUN self-capture of Prismline direct probes & direct rate-limit relays.
         if effective_tun && !tun_map.contains_key(&s("include-process")) {
             let mut excl = tun_map
                 .get(&s("exclude-process"))
@@ -1907,15 +1907,25 @@ pub fn build_runtime_yaml_with_extensions(
         || !user_main_lines.is_empty()
         || user_match_line.is_some();
 
-    // 1. Loopback & self-process guard rules (prevents 127.0.0.1 / ::1 / prismline.exe loops)
+    // 1. Loopback & TUN-scoped self-process guard rules.
+    // Never emit an unconditional `PROCESS-NAME,prismline.exe,DIRECT` rule, because
+    // Mihomo's `find-process-mode: always` would match explicit proxy requests sent by
+    // Prismline to `127.0.0.1:<mixed_port>` (such as egress/AI probes) and force them
+    // DIRECT in `rule` mode. Direct internal HTTP clients already opt out via `.no_proxy()`.
     if has_custom_top_rules || effective_tun {
         for guard_line in [
             "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
             "IP-CIDR6,::1/128,DIRECT,no-resolve",
             "DOMAIN,localhost,DIRECT",
-            "PROCESS-NAME,prismline.exe,DIRECT",
         ] {
             push_unique_rule(&mut final_rules, &mut seen_rule_lines, guard_line.to_string());
+        }
+        if effective_tun {
+            push_unique_rule(
+                &mut final_rules,
+                &mut seen_rule_lines,
+                "AND,((IN-TYPE,TUN),(PROCESS-NAME,prismline.exe)),DIRECT".to_string(),
+            );
         }
     }
 
@@ -1960,6 +1970,21 @@ pub fn build_runtime_yaml_with_extensions(
 
     // 5. Terminal MATCH override (whitelist MATCH,DIRECT wins, otherwise user MATCH)
     if whitelist_mode {
+        if has_profile_topology
+            && default_group_name != "DIRECT"
+            && default_group_name != "REJECT"
+        {
+            if let Ok(safe_default) = validate_rule_token("默认代理组", &default_group_name) {
+                push_unique_rule(
+                    &mut final_rules,
+                    &mut seen_rule_lines,
+                    format!(
+                        "AND,((NOT,((IN-TYPE,TUN))),(PROCESS-NAME,prismline.exe)),{}",
+                        safe_default
+                    ),
+                );
+            }
+        }
         push_unique_rule(&mut final_rules, &mut seen_rule_lines, "MATCH,DIRECT".to_string());
     } else if let Some(match_line) = user_match_line {
         push_unique_rule(&mut final_rules, &mut seen_rule_lines, match_line);
@@ -2974,16 +2999,92 @@ rules:
         assert_eq!(rules[0].as_str(), Some("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"));
         assert_eq!(rules[1].as_str(), Some("IP-CIDR6,::1/128,DIRECT,no-resolve"));
         assert_eq!(rules[2].as_str(), Some("DOMAIN,localhost,DIRECT"));
-        assert_eq!(rules[3].as_str(), Some("PROCESS-NAME,prismline.exe,DIRECT"));
         assert_eq!(
-            rules[4].as_str(),
+            rules[3].as_str(),
             Some(r"PROCESS-PATH,C:\Riot Games\VALORANT\VALORANT-Win64-Shipping.exe,DIRECT")
         );
         assert_eq!(
-            rules[5].as_str(),
+            rules[4].as_str(),
             Some(r"PROCESS-PATH,C:\Apps\Antigravity.exe,SG-Landing")
         );
-        assert_eq!(rules[6].as_str(), Some("DOMAIN-SUFFIX,google.com,PROXY"));
+        assert_eq!(rules[5].as_str(), Some("DOMAIN-SUFFIX,google.com,PROXY"));
+        assert!(!rules
+            .iter()
+            .any(|r| r.as_str() == Some("PROCESS-NAME,prismline.exe,DIRECT")));
+    }
+
+    #[test]
+    fn self_process_guard_scopes_to_tun_and_never_forces_explicit_proxy_direct() {
+        let dummy_rule = [AppProxyRule {
+            id: "r-app".into(),
+            name: "DemoApp".into(),
+            enabled: true,
+            match_kind: MatchKind::ProcessName,
+            match_value: "demo.exe".into(),
+            target: RouteTarget::Direct,
+            ..Default::default()
+        }];
+
+        // Case 1: RuleInject + auto mode -> no unconditional PROCESS-NAME,prismline.exe,DIRECT and no IN-TYPE,TUN rule
+        let mut s_rule = AppSettings::default();
+        s_rule.engine_mode = EngineMode::RuleInject;
+        s_rule.app_split_enabled = true;
+        s_rule.app_split_mode = "auto".into();
+        let out_rule = build_runtime_yaml(Some(SAMPLE_YAML), &s_rule, &[], &dummy_rule).unwrap();
+        let parsed_rule: Value = serde_yaml::from_str(&out_rule.yaml_text).unwrap();
+        let rules_1: Vec<&str> = parsed_rule["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(!rules_1.contains(&"PROCESS-NAME,prismline.exe,DIRECT"));
+        assert!(!rules_1.iter().any(|r| r.contains("IN-TYPE,TUN")));
+
+        // Case 2: OnDemandTun + auto mode -> tun.exclude-process + TUN-scoped guard only
+        let mut s_tun = AppSettings::default();
+        s_tun.engine_mode = EngineMode::OnDemandTun;
+        s_tun.app_split_enabled = true;
+        s_tun.app_split_mode = "auto".into();
+        let out_tun = build_runtime_yaml(Some(SAMPLE_YAML), &s_tun, &[], &dummy_rule).unwrap();
+        let parsed_tun: Value = serde_yaml::from_str(&out_tun.yaml_text).unwrap();
+        let tun_excl: Vec<&str> = parsed_tun["tun"]["exclude-process"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(tun_excl.iter().any(|x| x.eq_ignore_ascii_case("prismline.exe")));
+        let rules_2: Vec<&str> = parsed_tun["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(rules_2.contains(&"AND,((IN-TYPE,TUN),(PROCESS-NAME,prismline.exe)),DIRECT"));
+        assert!(!rules_2.contains(&"PROCESS-NAME,prismline.exe,DIRECT"));
+
+        // Case 3: whitelist mode -> explicit non-TUN Prismline requests route to default group before MATCH,DIRECT
+        for mode in [EngineMode::RuleInject, EngineMode::OnDemandTun] {
+            let mut s_wl = AppSettings::default();
+            s_wl.engine_mode = mode;
+            s_wl.app_split_enabled = true;
+            s_wl.app_split_mode = "whitelist".into();
+            let out_wl = build_runtime_yaml(Some(SAMPLE_YAML), &s_wl, &[], &dummy_rule).unwrap();
+            let parsed_wl: Value = serde_yaml::from_str(&out_wl.yaml_text).unwrap();
+            let rules_3: Vec<&str> = parsed_wl["rules"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert!(!rules_3.contains(&"PROCESS-NAME,prismline.exe,DIRECT"));
+            assert_eq!(rules_3.last().copied(), Some("MATCH,DIRECT"));
+            assert_eq!(
+                rules_3[rules_3.len() - 2],
+                "AND,((NOT,((IN-TYPE,TUN))),(PROCESS-NAME,prismline.exe)),PROXY"
+            );
+        }
     }
 
     #[test]

@@ -45,9 +45,14 @@ fn real_mihomo_bin() -> String {
         }
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let p = PathBuf::from(local).join("SparkleX").join("bin").join("mihomo.exe");
-        if p.is_file() {
-            return p.to_string_lossy().to_string();
+        let local_path = PathBuf::from(local);
+        let prismline_bin = local_path.join("Prismline").join("bin").join("mihomo.exe");
+        if prismline_bin.is_file() {
+            return prismline_bin.to_string_lossy().to_string();
+        }
+        let legacy_bin = local_path.join("SparkleX").join("bin").join("mihomo.exe");
+        if legacy_bin.is_file() {
+            return legacy_bin.to_string_lossy().to_string();
         }
     }
     if let Some(path_var) = std::env::var_os("PATH") {
@@ -1750,4 +1755,160 @@ async fn it_09_prismline_migration_env_compat_and_legacy_backup_roundtrip() {
     );
     assert_eq!(env_resolved, env_dir);
     assert!(!env_port);
+}
+
+#[tokio::test]
+async fn it_10_explicit_proxy_probe_from_self_process_routes_through_proxy_in_rule_mode() {
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let guard = IsolatedHostGuard::new("it10-self-probe-routing");
+    let base = guard.base();
+    let work_dir = base.join("work");
+    fs::create_dir_all(&work_dir).unwrap();
+
+    let node = spawn_socks5_stub().await;
+    let echo = spawn_http_echo_server().await;
+
+    let mut used = HashSet::new();
+    let mixed_port = alloc_high_port(&used);
+    used.insert(mixed_port);
+    let ctrl_port = alloc_high_port(&used);
+
+    let mut settings = make_base_settings(mixed_port, ctrl_port, echo.port);
+    settings.engine_mode = prismline_lib::models::EngineMode::RuleInject;
+    settings.app_split_enabled = true;
+    settings.app_split_mode = "auto".to_string();
+
+    let dummy_rules = vec![AppProxyRule {
+        id: "r-dummy".into(),
+        name: "DummyDirect".into(),
+        enabled: true,
+        match_kind: MatchKind::ProcessName,
+        match_value: "dummy-direct-app.exe".into(),
+        target: RouteTarget::Direct,
+        ..Default::default()
+    }];
+
+    let profile_yaml = format!(
+        r#"
+proxies:
+  - name: "NODE-PROBE"
+    type: socks5
+    server: 127.0.0.1
+    port: {np}
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "NODE-PROBE"
+rules:
+  - MATCH,PROXY
+"#,
+        np = node.port
+    );
+
+    let empty_rate_ports = HashMap::new();
+    let out = build_runtime_yaml_with_extensions(
+        Some(&profile_yaml),
+        &settings,
+        &[],
+        &dummy_rules,
+        &[],
+        &empty_rate_ports,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        !out.yaml_text.contains("PROCESS-NAME,prismline.exe,DIRECT"),
+        "runtime config must not emit unconditional PROCESS-NAME,prismline.exe,DIRECT"
+    );
+
+    // Substitute the current test executable name into the TUN-scoped guard rule to verify
+    // real Mihomo accepts `AND,((IN-TYPE,TUN),(PROCESS-NAME,...)),DIRECT` AND still routes
+    // explicit mixed-port HTTP proxy requests from THIS process through `MATCH,PROXY`.
+    let current_exe_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .expect("current test executable name");
+    let tun_self_rule = format!(
+        "- AND,((IN-TYPE,TUN),(PROCESS-NAME,{})),DIRECT",
+        current_exe_name
+    );
+    let patched_yaml = out.yaml_text.replacen(
+        "- DOMAIN,localhost,DIRECT",
+        &format!("- DOMAIN,localhost,DIRECT\n{}", tun_self_rule),
+        1,
+    );
+    assert!(
+        patched_yaml.contains(&tun_self_rule),
+        "failed to inject TUN-scoped self-process rule for test verification"
+    );
+
+    let cfg_path = runtime_config_path(base);
+    atomic_write_str(&cfg_path, &patched_yaml).unwrap();
+
+    let mihomo_bin = real_mihomo_bin();
+    validate_with_mihomo_binary_async(
+        PathBuf::from(&mihomo_bin),
+        work_dir.clone(),
+        cfg_path.clone(),
+    )
+        .await
+        .expect("real mihomo -t should accept TUN-scoped self-process guard rule");
+
+    let child = Command::new(&mihomo_bin)
+        .args(["-d"])
+        .arg(&work_dir)
+        .args(["-f"])
+        .arg(&cfg_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("failed to spawn isolated mihomo");
+    let _child_guard = KillOnDrop(child);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if TcpStream::connect(("127.0.0.1", mixed_port)).await.is_ok() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "isolated mihomo did not start listening on mixed_port {}",
+            mixed_port
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{}", mixed_port)).unwrap())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    let probe_url = format!("http://echo.sparklex.test:{}/", echo.port);
+    let resp = client
+        .get(&probe_url)
+        .send()
+        .await
+        .expect("explicit proxy request via isolated mihomo should succeed");
+    assert_eq!(resp.status().as_u16(), 200);
+    let body = resp.text().await.unwrap();
+    assert_eq!(body, "sparklex-loopback-ok");
+    assert!(
+        node.hits.load(Ordering::SeqCst) >= 1,
+        "expected SOCKS5 proxy stub to be hit in rule mode (got 0 hits — bypassed DIRECT!)"
+    );
+    assert!(
+        echo.hits.load(Ordering::SeqCst) >= 1,
+        "expected loopback HTTP echo server to be hit via proxy"
+    );
 }

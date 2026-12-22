@@ -449,7 +449,7 @@ pub async fn probe_target_latency(
     let mut builder = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_millis(5000))
-        .user_agent("SparkleX-Probe/1.0");
+        .user_agent("Prismline-Probe/1.0");
     if via_proxy {
         let proxy = Proxy::all(format!("http://127.0.0.1:{}", mixed_port))
             .map_err(|e| format!("构造代理客户端失败: {}", e))?;
