@@ -420,7 +420,7 @@ async function inspectCurrentPage(cdp, ctx) {
       }
     }
 
-    // 8. Check Settings Tabs (Tab 1/2/3) 2-column grid + no nested sx-card inside sx-card
+    // 8. Check Settings Tabs (Tab 1/2/3/4) 2-column grid + no nested sx-card inside sx-card
     if (ctx.pageId.startsWith('settings') && vw >= 1024) {
       const nestedCards = document.querySelectorAll('.sx-card .sx-card');
       if (nestedCards.length > 0) {
@@ -592,6 +592,321 @@ async function main() {
           }
         }
       }
+    }
+
+    // Post-pass: key modals, interactive states, and floating widget at 1280x720 (light & dark)
+    const postPassCheck = async (label, variantMode, vpLabel, expr) => {
+      const issues = await cdp.evaluate(expr)
+      totalChecks++
+      if (Array.isArray(issues) && issues.length > 0) {
+        findings.push({
+          page: label,
+          viewport: vpLabel,
+          variant: `${variantMode}-postpass`,
+          issues
+        })
+      }
+    }
+
+    for (const mode of ['light', 'dark']) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 720,
+        deviceScaleFactor: 1,
+        mobile: false
+      })
+      await setThemeVariant(cdp, { mode, collapsed: false, uiScale: 1 })
+      await clickNavPage(cdp, 'dashboard')
+
+      // 1. CommandPalette (Ctrl+K)
+      await cdp.evaluate(`(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }));
+        return true;
+      })()`)
+      await sleep(150)
+      await waitFrames(cdp, 2)
+      await postPassCheck('modal:command-palette', mode, '1280x720', `(() => {
+        const issues = [];
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const dlg = document.querySelector('[data-testid="command-palette-dialog"]');
+        const input = document.querySelector('[data-testid="command-palette-input"]');
+        if (!dlg) issues.push('command-palette-dialog missing');
+        if (!input) issues.push('command-palette-input missing');
+        for (const [name, el] of [['dialog', dlg], ['input', input]]) {
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) issues.push(\`command-palette \${name} zero rect\`);
+          if (r.left < -1.5 || r.top < -1.5 || r.right > vw + 1.5 || r.bottom > vh + 1.5) {
+            issues.push(\`command-palette \${name} clipped outside viewport: \${Math.round(r.left)},\${Math.round(r.top)},\${Math.round(r.right)},\${Math.round(r.bottom)}\`);
+          }
+        }
+        const docOverflow = document.documentElement.scrollWidth - vw;
+        if (docOverflow > 1.5) issues.push(\`doc horizontal overflow: +\${docOverflow.toFixed(1)}px\`);
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return issues;
+      })()`)
+      await sleep(100)
+      await waitFrames(cdp, 2)
+
+      // 2. OverridesManagerPanel modal + CodeEditor Ctrl+F
+      await clickNavPage(cdp, 'profiles')
+      const openedOverride = await cdp.evaluate(`(() => {
+        const btn = document.querySelector('[data-testid="overrides-new-yaml-btn"]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`)
+      await sleep(180)
+      await waitFrames(cdp, 2)
+      if (openedOverride) {
+        await cdp.evaluate(`(() => {
+          const ta = document.querySelector('[role="dialog"] textarea');
+          if (ta) {
+            ta.focus();
+            ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+          }
+          return Boolean(ta);
+        })()`)
+        await sleep(120)
+        await waitFrames(cdp, 2)
+      }
+      await postPassCheck('modal:overrides-yaml-editor', mode, '1280x720', `(() => {
+        const issues = [];
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        if (!${JSON.stringify(openedOverride)}) {
+          issues.push('overrides-new-yaml-btn not found');
+          return issues;
+        }
+        const dlg = document.querySelector('[role="dialog"]');
+        const nameInput = document.querySelector('[data-testid="override-name-input"]');
+        const searchBar = document.querySelector('[data-testid="code-editor-search-bar"]');
+        if (!dlg) issues.push('override modal [role="dialog"] missing');
+        if (!nameInput) issues.push('override-name-input missing');
+        if (!searchBar) issues.push('code-editor-search-bar missing after Ctrl+F');
+        for (const [name, el] of [['dialog', dlg], ['nameInput', nameInput], ['searchBar', searchBar]]) {
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) issues.push(\`override \${name} zero rect\`);
+          if (r.left < -1.5 || r.top < -1.5 || r.right > vw + 1.5 || r.bottom > vh + 1.5) {
+            issues.push(\`override \${name} clipped outside viewport: \${Math.round(r.left)},\${Math.round(r.top)},\${Math.round(r.right)},\${Math.round(r.bottom)}\`);
+          }
+        }
+        const docOverflow = document.documentElement.scrollWidth - vw;
+        if (docOverflow > 1.5) issues.push(\`doc horizontal overflow: +\${docOverflow.toFixed(1)}px\`);
+        const cancelBtn = dlg ? Array.from(dlg.querySelectorAll('button')).find(b => (b.textContent || '').trim() === '取消') : null;
+        if (cancelBtn) cancelBtn.click();
+        else window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return issues;
+      })()`)
+      await sleep(120)
+      await waitFrames(cdp, 2)
+
+      // 3. Profiles YAML editor modal (opened via 更多操作 portal menu)
+      const openedProfileYaml = await cdp.evaluate(`(() => {
+        const card = document.querySelector('[data-testid^="profile-card-"]');
+        if (!card) return false;
+        const moreBtn = card.querySelector('button[title="更多操作"]')
+          || Array.from(card.querySelectorAll('button')).find(b => (b.getAttribute('aria-label') || '').includes('更多操作'));
+        if (!moreBtn) return false;
+        moreBtn.click();
+        return true;
+      })()`)
+      let clickedEditYaml = false
+      if (openedProfileYaml) {
+        await sleep(120)
+        await waitFrames(cdp, 2)
+        clickedEditYaml = await cdp.evaluate(`(() => {
+          const btn = Array.from(document.querySelectorAll('button')).find(b => (b.textContent || '').includes('编辑 YAML'));
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`)
+      }
+      await sleep(220)
+      await waitFrames(cdp, 2)
+      await postPassCheck('modal:profile-yaml-editor', mode, '1280x720', `(() => {
+        const issues = [];
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        if (!${JSON.stringify(openedProfileYaml)}) {
+          issues.push('profile card 更多操作 button not found');
+          return issues;
+        }
+        if (!${JSON.stringify(clickedEditYaml)}) {
+          issues.push('profile portal menu 编辑 YAML button not found');
+          return issues;
+        }
+        const dlg = document.querySelector('[role="dialog"]');
+        const editor = document.querySelector('[data-testid="profile-yaml-editor"]');
+        if (!dlg) issues.push('profile yaml modal [role="dialog"] missing');
+        if (!editor) issues.push('profile-yaml-editor missing');
+        for (const [name, el] of [['dialog', dlg], ['editor', editor]]) {
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) issues.push(\`profile yaml \${name} zero rect\`);
+          if (r.left < -1.5 || r.top < -1.5 || r.right > vw + 1.5 || r.bottom > vh + 1.5) {
+            issues.push(\`profile yaml \${name} clipped outside viewport: \${Math.round(r.left)},\${Math.round(r.top)},\${Math.round(r.right)},\${Math.round(r.bottom)}\`);
+          }
+        }
+        const docOverflow = document.documentElement.scrollWidth - vw;
+        if (docOverflow > 1.5) issues.push(\`doc horizontal overflow: +\${docOverflow.toFixed(1)}px\`);
+        const cancelBtn = dlg ? Array.from(dlg.querySelectorAll('button')).find(b => (b.textContent || '').trim() === '取消') : null;
+        if (cancelBtn) cancelBtn.click();
+        else window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return issues;
+      })()`)
+      await sleep(120)
+      await waitFrames(cdp, 2)
+
+      // 4. Proxies tags modal
+      await clickNavPage(cdp, 'proxies')
+      const openedTags = await cdp.evaluate(`(() => {
+        const btn = document.querySelector('[data-testid="proxies-tags-btn"]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`)
+      await sleep(180)
+      await waitFrames(cdp, 2)
+      await postPassCheck('modal:proxies-tags', mode, '1280x720', `(() => {
+        const issues = [];
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        if (!${JSON.stringify(openedTags)}) {
+          issues.push('proxies-tags-btn not found');
+          return issues;
+        }
+        const modal = document.querySelector('[data-testid="proxies-tags-modal"]');
+        const dlg = document.querySelector('[role="dialog"]') || modal;
+        if (!modal) issues.push('proxies-tags-modal missing');
+        for (const [name, el] of [['dialog', dlg], ['modal', modal]]) {
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) issues.push(\`proxies-tags \${name} zero rect\`);
+          if (r.left < -1.5 || r.top < -1.5 || r.right > vw + 1.5 || r.bottom > vh + 1.5) {
+            issues.push(\`proxies-tags \${name} clipped outside viewport: \${Math.round(r.left)},\${Math.round(r.top)},\${Math.round(r.right)},\${Math.round(r.bottom)}\`);
+          }
+        }
+        const docOverflow = document.documentElement.scrollWidth - vw;
+        if (docOverflow > 1.5) issues.push(\`doc horizontal overflow: +\${docOverflow.toFixed(1)}px\`);
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        const closeBtn = dlg ? dlg.querySelector('button[aria-label="关闭"], button[aria-label*="关闭"]') : null;
+        if (closeBtn) closeBtn.click();
+        return issues;
+      })()`)
+      await sleep(120)
+      await waitFrames(cdp, 2)
+
+      // 5. Logs invalid regex alert
+      await clickNavPage(cdp, 'logs')
+      await cdp.evaluate(`(() => {
+        const toggle = document.querySelector('[data-testid="logs-regex-toggle"]');
+        if (toggle && toggle.getAttribute('aria-pressed') !== 'true') toggle.click();
+        return Boolean(toggle);
+      })()`)
+      await sleep(80)
+      await waitFrames(cdp, 2)
+      await cdp.evaluate(`(() => {
+        const input = document.querySelector('main input.sx-input');
+        if (!input) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(input, '[unclosed');
+        else input.value = '[unclosed';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`)
+      await sleep(120)
+      await waitFrames(cdp, 2)
+      await postPassCheck('state:logs-invalid-regex', mode, '1280x720', `(() => {
+        const issues = [];
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const err = document.querySelector('[data-testid="logs-regex-error"]');
+        if (!err) {
+          issues.push('logs-regex-error missing for invalid regex');
+        } else {
+          if (err.getAttribute('role') !== 'alert') {
+            issues.push(\`logs-regex-error role="\${err.getAttribute('role') || ''}" (expected alert)\`);
+          }
+          const r = err.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) issues.push('logs-regex-error zero rect');
+          if (r.left < -1.5 || r.right > vw + 1.5 || r.bottom > vh + 1.5) {
+            issues.push(\`logs-regex-error clipped outside viewport: \${Math.round(r.left)},\${Math.round(r.top)},\${Math.round(r.right)},\${Math.round(r.bottom)}\`);
+          }
+        }
+        const docOverflow = document.documentElement.scrollWidth - vw;
+        if (docOverflow > 1.5) issues.push(\`doc horizontal overflow: +\${docOverflow.toFixed(1)}px\`);
+        const input = document.querySelector('main input.sx-input');
+        if (input) {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          if (setter) setter.call(input, '');
+          else input.value = '';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        const toggle = document.querySelector('[data-testid="logs-regex-toggle"]');
+        if (toggle && toggle.getAttribute('aria-pressed') === 'true') toggle.click();
+        return issues;
+      })()`)
+      await sleep(100)
+      await waitFrames(cdp, 2)
+    }
+
+    // 6. FloatingWidget (?window=floating-widget) at 340x76 (light & dark)
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 340,
+      height: 76,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/?window=floating-widget` })
+    await sleep(450)
+    await waitFrames(cdp, 3)
+    for (const mode of ['light', 'dark']) {
+      await cdp.evaluate(`(() => {
+        const root = document.documentElement;
+        if (${JSON.stringify(mode)} === 'dark') {
+          root.setAttribute('data-theme', 'dark');
+          root.setAttribute('data-mode', 'dark');
+          root.classList.add('dark');
+        } else {
+          root.setAttribute('data-theme', 'light');
+          root.setAttribute('data-mode', 'light');
+          root.classList.remove('dark');
+        }
+        return true;
+      })()`)
+      await sleep(100)
+      await waitFrames(cdp, 2)
+      await postPassCheck('window:floating-widget', mode, '340x76', `(() => {
+        const issues = [];
+        const vw = window.innerWidth;
+        const required = [
+          'floating-widget',
+          'floating-widget-mode',
+          'floating-widget-sysproxy',
+          'floating-widget-open-main',
+          'floating-widget-close'
+        ];
+        for (const id of required) {
+          const el = document.querySelector(\`[data-testid="\${id}"]\`);
+          if (!el) {
+            issues.push(\`missing [data-testid="\${id}"]\`);
+            continue;
+          }
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) {
+            issues.push(\`\${id} zero rect\`);
+          }
+          if (r.right > vw + 1.5) {
+            issues.push(\`\${id} clipped right: \${r.right.toFixed(1)} vs \${vw}\`);
+          }
+        }
+        const docOverflow = document.documentElement.scrollWidth - vw;
+        if (docOverflow > 1.5) issues.push(\`floating-widget doc overflow: +\${docOverflow.toFixed(1)}px\`);
+        return issues;
+      })()`)
     }
 
     const report = {

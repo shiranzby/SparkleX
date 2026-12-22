@@ -80,6 +80,7 @@ fn alloc_high_port(avoid: &HashSet<u16>) -> u16 {
 struct HostSnapshot {
     internet_settings: String,
     run_sparklex: String,
+    url_scheme_classes: String,
     port_7890_owners: Vec<String>,
     live_dir_entries: BTreeMap<String, (u64, u64)>,
 }
@@ -184,9 +185,15 @@ fn snapshot_host() -> HostSnapshot {
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
         Some("SparkleX"),
     );
+    let url_scheme_classes = format!(
+        "{}|{}",
+        query_reg_value(r"HKCU\Software\Classes\clash\shell\open\command", None),
+        query_reg_value(r"HKCU\Software\Classes\mihomo\shell\open\command", None),
+    );
     HostSnapshot {
         internet_settings: inet,
         run_sparklex: run_key,
+        url_scheme_classes,
         port_7890_owners: query_port_7890_owners(),
         live_dir_entries: snapshot_live_dir(),
     }
@@ -271,6 +278,10 @@ impl Drop for IsolatedHostGuard {
             assert_eq!(
                 self.before.run_sparklex, after.run_sparklex,
                 "宿主机 HKCU\\Run\\SparkleX 被意外修改！"
+            );
+            assert_eq!(
+                self.before.url_scheme_classes, after.url_scheme_classes,
+                "宿主机 HKCU\\Software\\Classes\\{{clash,mihomo}} 被意外修改！"
             );
             assert_eq!(
                 self.before.port_7890_owners, after.port_7890_owners,
@@ -1503,4 +1514,130 @@ async fn it_07_service_ipc_standalone_pipe_roundtrip() {
     .unwrap();
     assert!(stopped.ok);
     assert_eq!(stopped.mihomo_running, Some(false));
+}
+
+#[tokio::test]
+async fn it_08_wave8_wave9_overrides_simulator_dns_urlscheme_and_updater_guards() {
+    let guard = IsolatedHostGuard::new("it08-wave8-9");
+    let base = guard.base();
+    ensure_dirs(base).unwrap();
+
+    // 1. YAML override CRUD + diff preview + merge + backup_webdav roundtrip
+    let ov_item = sparklex_lib::overrides::OverrideItem {
+        id: "ov-it08".to_string(),
+        name: "IT08 LAN Bypass".to_string(),
+        kind: sparklex_lib::overrides::OverrideKind::Yaml,
+        scope: sparklex_lib::overrides::OverrideScope::Global,
+        profile_id: None,
+        enabled: true,
+        order: 0,
+        updated_at: Utc::now().to_rfc3339(),
+        last_error: None,
+    };
+    let ov_yaml = "+rules:\n  - DOMAIN-SUFFIX,internal.example,DIRECT\n";
+    let store = sparklex_lib::overrides::save_override(base, ov_item, ov_yaml).unwrap();
+    assert_eq!(store.items.len(), 1);
+
+    let base_yaml = "mixed-port: 17890\nrules:\n  - RULE-SET,ads,REJECT\n  - MATCH,PROXY\n";
+    let diff = sparklex_lib::overrides::preview_effective_overrides(base, None, base_yaml).unwrap();
+    assert!(!diff.applied_ids.is_empty(), "override diff should apply ov-it08");
+    assert!(diff.diff.contains("internal.example"), "override diff should show rule injection");
+    let (merged, applied, skipped) = sparklex_lib::overrides::apply_active_overrides_to_yaml(base, None, base_yaml).unwrap();
+    assert_eq!(applied, vec!["ov-it08".to_string()]);
+    assert!(skipped.is_empty());
+    assert!(merged.contains("internal.example"));
+
+    let backup_json = build_backup_bundle(base, false).unwrap();
+    let parsed_backup: FullBackupBundle = serde_json::from_str(&backup_json).unwrap();
+    assert_eq!(parsed_backup.overrides.as_ref().unwrap().items.len(), 1);
+    assert!(parsed_backup.override_files.contains_key("ov-it08"));
+
+    // Restore into a second isolated dir and confirm override survives
+    let restore_dir = base.join("restore-target");
+    ensure_dirs(&restore_dir).unwrap();
+    let _ = sparklex_lib::backup_webdav::restore_backup_bundle_with_policy(&restore_dir, &backup_json, true).unwrap();
+    let restored_store = sparklex_lib::overrides::load_overrides_store(&restore_dir);
+    assert_eq!(restored_store.items.len(), 1);
+
+    // 2. simulate_rule_match against merged YAML (checks match + dynamic skip counter)
+    let sim = sparklex_lib::yaml_engine::simulate_rule_match(
+        &merged,
+        &sparklex_lib::yaml_engine::RuleMatchQuery {
+            host: Some("git.internal.example".to_string()),
+            ip: None,
+            process: None,
+            dst_port: Some(443),
+        },
+    )
+    .unwrap();
+    assert!(sim.matched);
+    assert_eq!(sim.target.as_deref(), Some("DIRECT"));
+
+    let sim_skip = sparklex_lib::yaml_engine::simulate_rule_match(
+        &merged,
+        &sparklex_lib::yaml_engine::RuleMatchQuery {
+            host: Some("unmatched.example".to_string()),
+            ip: None,
+            process: None,
+            dst_port: None,
+        },
+    )
+    .unwrap();
+    assert!(sim_skip.matched);
+    assert_eq!(sim_skip.target.as_deref(), Some("PROXY"));
+    assert_eq!(sim_skip.skipped_dynamic_rules, 1);
+
+    // 3. query_mihomo_dns validation rejects bad inputs & unreachable stopped controller
+    let mut settings = load_settings(base);
+    settings.controller_port = alloc_high_port(&HashSet::new());
+    assert!(sparklex_lib::mihomo::validate_dns_qtype("ANY").is_err());
+    assert!(sparklex_lib::mihomo::validate_dns_query_name("bad domain!").is_err());
+    let dns_err = sparklex_lib::mihomo::query_mihomo_dns(
+        &guard.state.mihomo.http_client,
+        &settings,
+        "example.com",
+        "A",
+    )
+    .await;
+    assert!(dns_err.is_err());
+
+    // 4. url_scheme hard-refuses writes under isolated dir
+    let st = sparklex_lib::url_scheme::get_url_scheme_status(base);
+    assert!(!st.can_manage, "isolated dir must never allow URL scheme writes");
+    assert!(sparklex_lib::url_scheme::set_url_scheme_enabled(base, true).is_err());
+    assert!(sparklex_lib::url_scheme::set_url_scheme_enabled(base, false).is_err());
+
+    // 5. updater URL & ZIP CD hardening guards
+    assert!(sparklex_lib::mihomo::parse_github_release_download_url(
+        "https://github.com/evil/mihomo/releases/download/v1.0.0/mihomo.zip",
+        "MetaCubeX/mihomo"
+    )
+    .is_err());
+    assert!(sparklex_lib::mihomo::parse_github_release_download_url(
+        "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.10/mihomo-windows-amd64.zip",
+        "MetaCubeX/mihomo"
+    )
+    .is_ok());
+
+    // 6. Portable mode precedence: SPARKLEX_DATA_DIR overrides <exe_dir>/portable.flag + data/
+    let fake_exe_dir = base.join("portable-app");
+    fs::create_dir_all(fake_exe_dir.join("data")).unwrap();
+    atomic_write_str(&fake_exe_dir.join("portable.flag"), "1").unwrap();
+    let env_dir = base.join("env-override");
+    let (resolved_env, is_port_env) = sparklex_lib::storage::resolve_data_dir_with(
+        Some(env_dir.clone()),
+        Some(&fake_exe_dir),
+        Some(base.join("local-app-data")),
+        Some(base.join("home")),
+    );
+    assert_eq!(resolved_env, env_dir);
+    assert!(!is_port_env);
+    let (resolved_port, is_port) = sparklex_lib::storage::resolve_data_dir_with(
+        None,
+        Some(&fake_exe_dir),
+        Some(base.join("local-app-data")),
+        Some(base.join("home")),
+    );
+    assert_eq!(resolved_port, fake_exe_dir.join("data"));
+    assert!(is_port);
 }
