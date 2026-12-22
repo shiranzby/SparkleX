@@ -301,12 +301,12 @@ pub fn run() {
                             state.overlay_mesh.stop();
                             state.multipath_mux.stop();
                             state.rate_limiter.stop_all();
-                            state.pac_server.stop();
                             let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(
                                 &base_for_conn,
                                 &settings,
                                 false,
                             );
+                            state.pac_server.stop();
                             tray::refresh_tray(&app_handle_for_conn);
                             let _ = app_handle_for_conn
                                 .emit("sparklex://state-changed", "core-stopped");

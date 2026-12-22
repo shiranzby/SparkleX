@@ -34,6 +34,7 @@ import { unloadCustomFontCache } from '../services/fontManager'
 import { useAppStore } from '../store/useAppStore'
 import pkgMeta from '../../package.json'
 import { openExternalUrl } from '../utils/openExternalUrl'
+import { copyTextWithFallback } from '../utils/clipboard'
 import {
   DEFAULT_ADVANCED_CUSTOMIZATION,
   normalizeAdvancedCustomization,
@@ -255,6 +256,7 @@ export function SettingsPage() {
   const [tab, setTab] = useState<SettingsTab>('appearance')
   const mountedRef = useRef(true)
   const updateCheckSeqRef = useRef(0)
+  const pacPreviewSeqRef = useRef(0)
 
   useEffect(() => {
     mountedRef.current = true
@@ -480,7 +482,12 @@ export function SettingsPage() {
         pacPortTimerRef.current = null
         if (latest) {
           const isPac = latest.systemProxyEnabled && latest.systemProxyMode === 'pac'
-          const pp = validatePacPort(d.pacPortDraft, latest.mixedPort, latest.controllerPort, isPac)
+          const pp = validatePacPort(
+            d.pacPortDraft,
+            settingsPatch.mixedPort ?? latest.mixedPort,
+            settingsPatch.controllerPort ?? latest.controllerPort,
+            isPac
+          )
           if (pp.port !== null && pp.port !== (latest.pacPort ?? 17899)) {
             settingsPatch.pacPort = pp.port
           }
@@ -577,17 +584,20 @@ export function SettingsPage() {
   const pacCustomBypass = settings?.pacCustomBypass ?? ['localhost', '127.0.0.1', '*.local', '*.lan']
 
   const loadPacPreview = useCallback(async () => {
+    const reqId = ++pacPreviewSeqRef.current
     setPacPreviewLoading(true)
     setPacPreviewErr(null)
     try {
       const res = await api.getPacScriptPreview()
-      if (!mountedRef.current) return
+      if (!mountedRef.current || reqId !== pacPreviewSeqRef.current) return
       setPacPreview(res)
     } catch (e) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || reqId !== pacPreviewSeqRef.current) return
       setPacPreviewErr(String(e))
     } finally {
-      if (mountedRef.current) setPacPreviewLoading(false)
+      if (mountedRef.current && reqId === pacPreviewSeqRef.current) {
+        setPacPreviewLoading(false)
+      }
     }
   }, [])
 
@@ -625,8 +635,8 @@ export function SettingsPage() {
   const handleAddPacBypass = () => {
     const clean = pacBypassInput.trim()
     if (!clean) return
-    if (clean.length > 256 || /[\r\n\t]/.test(clean)) {
-      notify('err', '直连规则不能包含换行或超过 256 字符')
+    if (clean.length > 256 || /[\u0000-\u001f\u007f\u2028\u2029]/.test(clean)) {
+      notify('err', '直连规则不能包含控制字符、换行或超过 256 字符')
       return
     }
     if (pacCustomBypass.length >= 64) {
@@ -635,6 +645,7 @@ export function SettingsPage() {
     }
     if (pacCustomBypass.some((x) => x.toLowerCase() === clean.toLowerCase())) {
       setPacBypassInput('')
+      notify('info', `直连规则已存在：${clean}`)
       return
     }
     setPacBypassInput('')
@@ -646,14 +657,8 @@ export function SettingsPage() {
   }
 
   const handleCopyPacUrl = async () => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(pacUrl)
-      }
-      notify('ok', `已复制 PAC 地址：${pacUrl}`)
-    } catch {
-      notify('info', `请手动复制 PAC 地址：${pacUrl}`)
-    }
+    const ok = await copyTextWithFallback(pacUrl)
+    notify(ok ? 'ok' : 'info', ok ? `已复制 PAC 地址：${pacUrl}` : `请手动复制 PAC 地址：${pacUrl}`)
   }
   const secretError = useMemo(
     () => validateControllerSecret(controllerSecretDraft),
@@ -2574,25 +2579,27 @@ export function SettingsPage() {
                 </h2>
                 <span
                   className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
-                    effectiveSysProxyMode === 'pac' && coreStatus?.running
-                      ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
-                      : effectiveSysProxyMode === 'pac'
-                        ? 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
-                        : 'bg-[var(--surface-2)] text-[var(--muted)]'
+                    effectiveSysProxyMode === 'off'
+                      ? 'bg-[var(--surface-2)] text-[var(--muted)]'
+                      : coreStatus?.running
+                        ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
+                        : 'bg-[var(--amber-bg)] text-[var(--amber-ink)]'
                   }`}
                 >
-                  {effectiveSysProxyMode === 'pac' && coreStatus?.running
-                    ? 'PAC 服务已接管'
-                    : effectiveSysProxyMode === 'pac'
-                      ? '待内核启动'
-                      : effectiveSysProxyMode === 'manual'
-                        ? '手动全局代理'
-                        : '未启用'}
+                  {effectiveSysProxyMode === 'off'
+                    ? '未启用'
+                    : !coreStatus?.running
+                      ? effectiveSysProxyMode === 'pac'
+                        ? '待内核启动 (PAC)'
+                        : '待内核启动'
+                      : effectiveSysProxyMode === 'pac'
+                        ? 'PAC 服务已接管'
+                        : '手动全局代理'}
                 </span>
               </div>
 
               <div>
-                <label className="block text-xs text-[var(--muted)] mb-1.5">系统代理模式</label>
+                <span className="block text-xs text-[var(--muted)] mb-1.5">系统代理模式</span>
                 <SegmentedTabs<SystemProxyMode>
                   fullWidth
                   size="xs"
@@ -2624,6 +2631,8 @@ export function SettingsPage() {
                     data-testid="settings-pac-port"
                     type="text"
                     inputMode="numeric"
+                    aria-invalid={Boolean(pacPortValidation.error)}
+                    aria-describedby={pacPortValidation.error ? 'settings-pac-port-err' : undefined}
                     className={`sx-input text-xs font-mono ${pacPortValidation.error ? 'border-[var(--red)]' : ''}`}
                     value={pacPortDraft}
                     onFocus={() => {
@@ -2648,19 +2657,25 @@ export function SettingsPage() {
                     }}
                   />
                   {pacPortValidation.error && (
-                    <p className="text-[11px] text-[var(--red-ink)] mt-1">{pacPortValidation.error}</p>
+                    <p
+                      id="settings-pac-port-err"
+                      role="alert"
+                      className="text-[11px] text-[var(--red-ink)] mt-1"
+                    >
+                      {pacPortValidation.error}
+                    </p>
                   )}
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label htmlFor="settings-pac-url" className="block text-xs text-[var(--muted)] mb-1">
                     本地 PAC 脚本地址
                   </label>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <input
                       id="settings-pac-url"
                       type="text"
                       readOnly
-                      className="sx-input text-xs font-mono flex-1 text-[var(--ink-2)]"
+                      className="sx-input text-xs font-mono flex-1 min-w-0 text-[var(--ink-2)]"
                       value={pacUrl}
                     />
                     <button
@@ -2683,12 +2698,12 @@ export function SettingsPage() {
                     {pacCustomBypass.length} / 64
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <input
                     type="text"
                     data-testid="settings-pac-bypass-input"
                     aria-label="新增 PAC 直连绕过规则"
-                    className="sx-input text-xs font-mono flex-1"
+                    className="sx-input text-xs font-mono flex-1 min-w-0"
                     placeholder="如 *.corp.example 或 198.51.100.0/24"
                     value={pacBypassInput}
                     onChange={(e) => setPacBypassInput(e.target.value)}
@@ -2716,13 +2731,13 @@ export function SettingsPage() {
                     pacCustomBypass.map((item) => (
                       <span
                         key={item}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] border border-[var(--line)] px-2.5 py-0.5 text-[11px] font-mono text-[var(--ink-2)]"
+                        className="inline-flex items-center gap-1 max-w-full min-w-0 rounded-full bg-[var(--surface-2)] border border-[var(--line)] px-2.5 py-0.5 text-[11px] font-mono text-[var(--ink-2)]"
                       >
-                        <span>{item}</span>
+                        <span className="break-all min-w-0">{item}</span>
                         <button
                           type="button"
                           aria-label={`移除直连规则 ${item}`}
-                          className="text-[var(--muted)] hover:text-[var(--red-ink)] transition-colors"
+                          className="shrink-0 cursor-pointer text-[var(--muted)] hover:text-[var(--red-ink)] transition-colors"
                           onClick={() => handleRemovePacBypass(item)}
                         >
                           <X className="w-3 h-3" />
@@ -2738,6 +2753,7 @@ export function SettingsPage() {
                   <button
                     type="button"
                     data-testid="settings-pac-preview-toggle"
+                    aria-expanded={pacPreviewOpen}
                     className="sx-btn text-xs"
                     onClick={() => setPacPreviewOpen((v) => !v)}
                   >

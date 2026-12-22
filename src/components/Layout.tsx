@@ -489,7 +489,7 @@ export function Layout({ children }: { children: ReactNode }) {
                     className="text-[var(--amber-ink)] font-medium"
                     title="已开启系统代理，等待托管内核启动后自动接管"
                   >
-                    待内核启动
+                    {settings.systemProxyMode === 'pac' ? '待启动 (PAC)' : '待内核启动'}
                   </span>
                 ) : (
                   <span className="text-[var(--muted)] font-medium">未开启</span>

@@ -51,6 +51,9 @@ pub fn validate_proxy_pool_config(
     }
     let mut reserved: HashSet<u16> =
         HashSet::from([settings.mixed_port, settings.controller_port, 7890, 7891, 7897]);
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        reserved.insert(settings.pac_port);
+    }
     for &p in reserved_extra {
         reserved.insert(p);
     }

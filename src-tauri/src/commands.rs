@@ -836,16 +836,34 @@ pub(crate) fn validate_settings_input(settings: &AppSettings) -> Result<(), Stri
     {
         return Err(format!("无效 geodata-loader 模式: {}", loader));
     }
+    let mode_norm = settings.system_proxy_mode.trim().to_ascii_lowercase();
+    if !matches!(mode_norm.as_str(), "" | "off" | "manual" | "pac") {
+        return Err(format!("无效系统代理模式: {}", settings.system_proxy_mode));
+    }
     if settings.pac_port < 1024 || settings.pac_port == 65535 {
         return Err("PAC 服务端口必须在 1024 - 65534 之间".to_string());
     }
-    if settings.effective_system_proxy_mode() == "pac"
-        && (settings.pac_port == settings.mixed_port || settings.pac_port == settings.controller_port)
-    {
-        return Err("PAC 服务端口不能与 Mixed 或控制器端口相同".to_string());
+    if settings.effective_system_proxy_mode() == "pac" {
+        if settings.pac_port == settings.mixed_port || settings.pac_port == settings.controller_port
+        {
+            return Err("PAC 服务端口不能与 Mixed 或控制器端口相同".to_string());
+        }
+        if matches!(settings.pac_port, 7890 | 7891 | 7897) {
+            return Err("PAC 服务端口不能占用保留端口 7890/7891/7897".to_string());
+        }
     }
     if settings.pac_custom_bypass.len() > 64 {
         return Err("PAC 自定义直连规则最多允许 64 条".to_string());
+    }
+    for item in &settings.pac_custom_bypass {
+        let trimmed = item.trim();
+        if trimmed.len() > 256
+            || trimmed
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\0' | '\u{2028}' | '\u{2029}'))
+        {
+            return Err("PAC 自定义直连规则包含非法字符或超过 256 字符".to_string());
+        }
     }
     for (label, raw) in [
         ("geox-url.geoip", settings.advanced.geox_geoip_url.trim()),
@@ -1274,18 +1292,26 @@ pub(crate) async fn reconcile_pac_server_in_dir(
     state: &AppState,
 ) -> Result<(), String> {
     let want_pac = core_running && settings.effective_system_proxy_mode() == "pac";
-    let ov_domains = load_overlay_mesh_config(base).mesh_domains;
+    let ov_cfg = load_overlay_mesh_config(base);
+    let ov_domains = if ov_cfg.enabled {
+        ov_cfg.mesh_domains
+    } else {
+        Vec::new()
+    };
     let script = crate::pac_server::generate_pac_script(
         settings.mixed_port,
         &settings.pac_custom_bypass,
         &settings.direct_bypass_lan_targets,
         &ov_domains,
     );
-    state
+    let bound = state
         .pac_server
         .reconcile(want_pac, settings.pac_port, script)
-        .await
-        .map(|_| ())
+        .await?;
+    if want_pac && bound.is_none() {
+        return Err("PAC 服务启动已被中止".to_string());
+    }
+    Ok(())
 }
 
 async fn reconcile_pac_and_sysproxy_in_dir(
@@ -1294,18 +1320,20 @@ async fn reconcile_pac_and_sysproxy_in_dir(
     core_running: bool,
     state: &AppState,
 ) {
-    let pac_ok = reconcile_pac_server_in_dir(base, settings, core_running, state)
-        .await
-        .map_err(|e| {
-            crate::startup::append_startup_log(base, &format!("pac reconcile failed: {}", e));
-        })
-        .is_ok();
-    let effective_running = if !pac_ok && settings.effective_system_proxy_mode() == "pac" {
-        false
+    let want_pac = core_running && settings.effective_system_proxy_mode() == "pac";
+    if want_pac {
+        let pac_ok = reconcile_pac_server_in_dir(base, settings, true, state)
+            .await
+            .map_err(|e| {
+                crate::startup::append_startup_log(base, &format!("pac reconcile failed: {}", e));
+            })
+            .is_ok();
+        let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, settings, pac_ok);
     } else {
-        core_running
-    };
-    let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, settings, effective_running);
+        // Clear/restore AutoConfigURL BEFORE stopping the PAC HTTP listener so WinINet never sees a dead URL.
+        let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, settings, core_running);
+        state.pac_server.stop();
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1321,7 +1349,12 @@ pub struct PacScriptPreview {
 pub fn get_pac_script_preview_cmd(state: State<'_, AppState>) -> PacScriptPreview {
     let base = app_data_dir();
     let settings = load_settings(&base);
-    let ov_domains = load_overlay_mesh_config(&base).mesh_domains;
+    let ov_cfg = load_overlay_mesh_config(&base);
+    let ov_domains = if ov_cfg.enabled {
+        ov_cfg.mesh_domains
+    } else {
+        Vec::new()
+    };
     let script = crate::pac_server::generate_pac_script(
         settings.mixed_port,
         &settings.pac_custom_bypass,
@@ -1394,12 +1427,24 @@ async fn save_settings_unlocked(
     if !path_changed && !settings_affect_runtime_yaml(&old_settings, &settings) {
         settings.advanced.normalize();
         settings.normalize_pac_fields();
-        reconcile_pac_server_in_dir(base, &settings, was_running, state).await?;
-        save_settings(base, &settings)?;
-        if crate::storage::is_live_app_dir(base) {
-            sync_launch_at_login(settings.launch_at_login);
+        let want_pac = was_running && settings.effective_system_proxy_mode() == "pac";
+        if want_pac {
+            reconcile_pac_server_in_dir(base, &settings, true, state).await?;
+            if let Err(save_err) = save_settings(base, &settings) {
+                let _ = reconcile_pac_server_in_dir(base, &old_settings, was_running, state).await;
+                return Err(save_err);
+            }
+            if crate::storage::is_live_app_dir(base) {
+                sync_launch_at_login(settings.launch_at_login);
+            }
+            let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true);
+        } else {
+            save_settings(base, &settings)?;
+            if crate::storage::is_live_app_dir(base) {
+                sync_launch_at_login(settings.launch_at_login);
+            }
+            reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
         }
-        let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, was_running);
         return Ok(settings);
     }
 
@@ -1417,9 +1462,17 @@ async fn save_settings_unlocked(
     if !needs_core_restart {
         let runtime_path = runtime_config_path(base);
         let prev_runtime = fs::read_to_string(&runtime_path).ok();
+        settings.advanced.normalize();
+        settings.normalize_pac_fields();
+        let want_pac = was_running && settings.effective_system_proxy_mode() == "pac";
+
+        // Bind/update PAC listener BEFORE hot-reloading mihomo so bind failure never creates split-brain state.
+        if want_pac {
+            reconcile_pac_server_in_dir(base, &settings, true, state).await?;
+        }
 
         // Validate candidate YAML with the target mihomo binary BEFORE touching bin/mihomo.exe
-        let res = reconcile_and_apply_full(
+        let res = match reconcile_and_apply_full(
             base,
             raw.as_deref(),
             &settings,
@@ -1428,7 +1481,16 @@ async fn save_settings_unlocked(
             &user_rules,
             state,
         )
-        .await?;
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                if want_pac {
+                    let _ = reconcile_pac_server_in_dir(base, &old_settings, was_running, state).await;
+                }
+                return Err(err);
+            }
+        };
 
         if path_changed && new_path.is_some() {
             state.probe_worker.stop();
@@ -1440,20 +1502,29 @@ async fn save_settings_unlocked(
                 if let Some(ref prev) = prev_runtime {
                     let _ = atomic_write_str(&runtime_path, prev);
                 }
+                if want_pac {
+                    let _ = reconcile_pac_server_in_dir(base, &old_settings, was_running, state).await;
+                }
                 return Err(sync_err);
             }
             discard_managed_binary_backup(bin_backup);
         }
 
         state.windivert.update_plans(res.listener_plans);
-        settings.advanced.normalize();
-        settings.normalize_pac_fields();
-        let _ = reconcile_pac_server_in_dir(base, &settings, was_running, state).await;
-        save_settings(base, &settings)?;
+        if let Err(save_err) = save_settings(base, &settings) {
+            if want_pac {
+                let _ = reconcile_pac_server_in_dir(base, &old_settings, was_running, state).await;
+            }
+            return Err(save_err);
+        }
         if crate::storage::is_live_app_dir(base) {
             sync_launch_at_login(settings.launch_at_login);
         }
-        reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
+        if want_pac {
+            let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, true);
+        } else {
+            reconcile_pac_and_sysproxy_in_dir(base, &settings, was_running, state).await;
+        }
         let only_proxy_mode_changed = old_settings.proxy_mode != settings.proxy_mode
             && !settings_affect_runtime_yaml(
                 &old_settings,
@@ -2790,8 +2861,8 @@ pub async fn start_core_in_dir(base: &Path, state: &AppState) -> Result<CoreStat
         state.overlay_mesh.stop();
         state.multipath_mux.stop();
         state.rate_limiter.stop_all();
-        state.pac_server.stop();
         let _ = crate::sysproxy::reconcile_system_proxy_if_live_app_dir(base, &settings, false);
+        state.pac_server.stop();
         return Err(e);
     }
     let mux_cfg = load_link_aggregation_config(base);

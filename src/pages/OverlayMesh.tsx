@@ -88,6 +88,16 @@ export function OverlayMeshPage() {
   const savingRef = useRef(false)
   const pollSeqRef = useRef(0)
   const previewSeqRef = useRef(0)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
 
   const refresh = useCallback(async (syncDraft = false) => {
     if (savingRef.current) return
@@ -223,6 +233,18 @@ export function OverlayMeshPage() {
 
   const handleToggleManaged = async (running: boolean) => {
     if (savingRef.current) return
+    if (running && snap?.windowsNetworkProfile === 'public' && draft) {
+      await handleSave(
+        {
+          ...draft,
+          managedEasytierEnabled: true,
+          enabled: true,
+          mode: 'single_tun_userspace'
+        },
+        dirty
+      )
+      return
+    }
     if (dirty && draft) {
       await handleSave(
         {
@@ -357,7 +379,13 @@ export function OverlayMeshPage() {
     (snap?.detectedEasytierNics.length ?? 0) + (snap?.detectedTailscaleNics.length ?? 0)
   const firewallCmd =
     snap?.firewallLoopbackCommand ||
-    `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block LAN" dir=in action=block protocol=TCP localport=${previewPort} remoteip=localsubnet`
+    [
+      'netsh advfirewall firewall delete rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback"',
+      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${previewPort} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
+      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${previewPort} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`,
+      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${previewPort} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
+      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${previewPort} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`
+    ].join('\n')
   const netProfileMeta = (() => {
     switch (snap?.windowsNetworkProfile) {
       case 'public':
@@ -625,7 +653,13 @@ export function OverlayMeshPage() {
                     if (ok) {
                       setCopiedFirewall(true)
                       notify('ok', '已复制 Windows 防火墙阻断局域网访问命令')
-                      window.setTimeout(() => setCopiedFirewall(false), 1600)
+                      if (copyTimerRef.current !== null) {
+                        window.clearTimeout(copyTimerRef.current)
+                      }
+                      copyTimerRef.current = window.setTimeout(() => {
+                        copyTimerRef.current = null
+                        setCopiedFirewall(false)
+                      }, 1600)
                     } else {
                       notify('info', '请手动复制上方防火墙命令并以管理员身份执行')
                     }
@@ -640,7 +674,7 @@ export function OverlayMeshPage() {
               {firewallCmd}
             </pre>
             <div className="text-[10px] text-[var(--muted)]">
-              以管理员权限运行以上命令，可阻止局域网其他设备连接无鉴权的 EasyTier SOCKS5 端口（仅本机回环可用）。
+              在管理员终端（PowerShell / CMD）运行以上命令，可阻止 IPv4/IPv6 非回环设备连接无鉴权的 EasyTier SOCKS5 端口（仅本机回环可用）。
             </div>
           </div>
 
@@ -1078,9 +1112,24 @@ export function OverlayMeshPage() {
         title="公共网络高风险暴露确认"
         subtitle="当前 Windows 网络配置包含公共网络 (Public)"
         onClose={() => setPendingPublicConfirm(null)}
-        widthClass="max-w-md"
+        widthClass="max-w-lg"
         footer={
           <>
+            <button
+              type="button"
+              className="sx-btn"
+              onClick={() => {
+                void copyTextWithFallback(firewallCmd).then((ok) => {
+                  notify(
+                    ok ? 'ok' : 'info',
+                    ok ? '已复制防火墙阻断命令' : '请手动复制页面中的防火墙阻断命令'
+                  )
+                })
+              }}
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>复制防火墙命令</span>
+            </button>
             <button
               type="button"
               className="sx-btn"
@@ -1091,7 +1140,7 @@ export function OverlayMeshPage() {
             <button
               type="button"
               data-testid="overlay-confirm-public-btn"
-              className="sx-btn bg-[var(--red)] text-white border-transparent hover:opacity-90"
+              className="sx-btn bg-[#c20e4d] text-white border-transparent hover:opacity-90"
               onClick={() => {
                 if (!pendingPublicConfirm) return
                 const { cfg: nextCfg, forceParsePortText } = pendingPublicConfirm
@@ -1109,7 +1158,7 @@ export function OverlayMeshPage() {
             Mode A 的 <code className="font-mono">--socks5</code> 参数默认监听 <code className="font-mono">0.0.0.0:{pendingPublicConfirm?.cfg.easytierSocks5Port ?? previewPort}</code> 且无认证。在公共 Wi-Fi 或不可信局域网中可能被他人接入。
           </p>
           <p className="text-[var(--amber-ink)]">
-            强烈建议先点击页面上的「复制命令」并在管理员终端执行防火墙阻断规则，仅允许本机回环访问。
+            强烈建议先点击下方「复制防火墙命令」并在管理员终端（PowerShell / CMD）执行阻断规则，仅允许本机回环访问。
           </p>
         </div>
       </Modal>

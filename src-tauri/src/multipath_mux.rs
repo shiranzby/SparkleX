@@ -488,6 +488,9 @@ pub fn validate_link_aggregation_config(
     if cfg.enabled
         && (cfg.listen_port == settings.mixed_port
             || cfg.listen_port == settings.controller_port
+            || (settings.effective_system_proxy_mode() == "pac"
+                && settings.pac_port >= 1024
+                && cfg.listen_port == settings.pac_port)
             || cfg.listen_port == 7890
             || cfg.listen_port == 7891
             || cfg.listen_port == 7897

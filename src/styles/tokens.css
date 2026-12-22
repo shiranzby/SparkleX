@@ -77,7 +77,7 @@ html[data-theme="light"] {
   --secondary-soft: rgba(120, 40, 200, 0.12);
   --green: #17c964;
   --green-bg: rgba(23, 201, 100, 0.13);
-  --green-ink: #12a150;
+  --green-ink: #0b6e36;
   --amber: #f5a524;
   --amber-bg: rgba(245, 165, 36, 0.14);
   --amber-ink: #b45309;
@@ -149,7 +149,7 @@ html.dark {
   --amber-ink: #f7b750;
   --red: #f31260;
   --red-bg: rgba(243, 18, 96, 0.16);
-  --red-ink: #f54180;
+  --red-ink: #ff6b9d;
   --input-bg: #27272a;
   --radius: 10px;
   --radius-sm: 8px;

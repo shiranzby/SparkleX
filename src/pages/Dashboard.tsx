@@ -1122,7 +1122,7 @@ export function DashboardPage() {
                           系统代理 / Mixed ({settings.mixedPort})
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2.5 min-w-0 max-w-full">
                         <div className="flex items-center gap-1.5">
                           <span className="text-[11px] text-[var(--muted)]">TUN</span>
                           <ToggleSwitch

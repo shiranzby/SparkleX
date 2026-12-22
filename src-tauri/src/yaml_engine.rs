@@ -108,6 +108,9 @@ fn collect_reserved_ports(root: &Mapping, settings: &AppSettings) -> HashSet<u16
         7891,
         7897,
     ]);
+    if settings.effective_system_proxy_mode() == "pac" && settings.pac_port >= 1024 {
+        reserved.insert(settings.pac_port);
+    }
     for key in ["port", "socks-port", "redir-port", "tproxy-port", "mixed-port"] {
         if let Some(p) = root.get(&s(key)).and_then(|v| v.as_u64()) {
             if let Ok(port) = u16::try_from(p) {

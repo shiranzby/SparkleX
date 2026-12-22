@@ -2252,7 +2252,13 @@ function buildMockOverlayMeshSnapshot(): OverlayMeshSnapshot {
     cliPreview: buildMockOverlayCliPreview(mockOverlayMeshConfig),
     socks5BindWarning: MOCK_SOCKS5_BIND_WARNING,
     windowsNetworkProfile: 'private',
-    firewallLoopbackCommand: `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block LAN" dir=in action=block protocol=TCP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=localsubnet`,
+    firewallLoopbackCommand: [
+      'netsh advfirewall firewall delete rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback"',
+      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
+      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=TCP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`,
+      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255`,
+      `netsh advfirewall firewall add rule name="SparkleX EasyTier SOCKS5 Block Non-Loopback" dir=in action=block protocol=UDP localport=${mockOverlayMeshConfig.easytierSocks5Port} remoteip=::,::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`
+    ].join('\n'),
     peers: [
       {
         id: 'ts-node-1',

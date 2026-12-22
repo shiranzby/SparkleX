@@ -978,7 +978,9 @@ impl AppSettings {
             let trimmed = raw.trim();
             if trimmed.is_empty()
                 || trimmed.len() > 256
-                || trimmed.chars().any(|c| c.is_control() || c == '\0')
+                || trimmed
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\0' | '\u{2028}' | '\u{2029}'))
             {
                 continue;
             }

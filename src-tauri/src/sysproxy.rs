@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::models::AppSettings;
-use crate::storage::{app_data_dir, atomic_write_str, read_json_or_default};
+use crate::storage::{atomic_write_str, read_json_or_default};
 use crate::toolbox::{notify_wininet_settings_changed, parse_windows_proxy_server_loopback_http};
 
 pub const SYSTEM_PROXY_LEASE_FILE: &str = "system-proxy-lease.json";
@@ -139,7 +139,12 @@ fn load_lease(base: &Path) -> Option<SystemProxyLease> {
         return None;
     }
     let val: Option<SystemProxyLease> = read_json_or_default(&p);
-    val.filter(|l| l.leased_port >= 1024 || l.leased_pac_url.is_some())
+    val.filter(|l| {
+        l.leased_port >= 1024
+            || l.leased_pac_url
+                .as_deref()
+                .is_some_and(|u| !u.trim().is_empty())
+    })
 }
 
 fn save_lease(base: &Path, lease: &SystemProxyLease) -> Result<(), String> {
@@ -167,11 +172,15 @@ static SYSPROXY_LOCK: Mutex<()> = Mutex::new(());
 
 fn lease_owns_live_state(live: &RegistryProxyState, lease: &SystemProxyLease) -> bool {
     if let Some(ref pac_url) = lease.leased_pac_url {
-        live.auto_config_url
-            .as_deref()
-            .is_some_and(|u| u.trim().eq_ignore_ascii_case(pac_url.trim()))
+        live.enable == 0
+            && live
+                .auto_config_url
+                .as_deref()
+                .is_some_and(|u| u.trim().eq_ignore_ascii_case(pac_url.trim()))
     } else {
-        live.enable != 0 && live_points_to_port(live, lease.leased_port)
+        live.enable != 0
+            && live_points_to_port(live, lease.leased_port)
+            && live.auto_config_url.is_none()
     }
 }
 
@@ -270,11 +279,12 @@ pub fn reconcile_system_proxy_target_with_ops(
             let owns_live = lease_owns_live_state(&live, &lease);
             if owns_live {
                 let mut updated = lease.clone();
-                // Restore original server/override when transitioning PAC -> Manual so prev snapshot stays faithful.
+                // Transitioning PAC -> Manual: clear AutoConfigURL and apply Manual proxy while keeping original lease snapshot.
                 if next_pac_url.is_none() && lease.leased_pac_url.is_some() {
                     updated.leased_port = next_port;
                     updated.leased_pac_url = None;
                     write_with_rollback(Some(&lease), &updated)?;
+                // Transitioning Manual -> PAC (or updating PAC URL): restore original server/override while leased.
                 } else if next_pac_url.is_some() {
                     let pac_changed = updated.leased_pac_url != next_pac_url;
                     updated.leased_port = 0;
@@ -334,7 +344,7 @@ pub fn reconcile_system_proxy_if_live_app_dir(
     settings: &AppSettings,
     core_running: bool,
 ) -> Result<(), String> {
-    if crate::storage::is_isolated_data_dir(base) || base != app_data_dir() {
+    if crate::storage::is_isolated_data_dir(base) || !crate::storage::is_live_app_dir(base) {
         return Ok(());
     }
     let _guard = SYSPROXY_LOCK
@@ -545,6 +555,39 @@ mod tests {
         assert_eq!(
             reg.state.borrow().auto_config_url.as_deref(),
             Some("http://other.example/new.pac")
+        );
+
+        // Cross-mode takeover: PAC lease -> external tool enables manual proxy on :7890 without clearing AutoConfigURL
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Pac {
+                pac_url: "http://127.0.0.1:17899/proxy.pac".into(),
+            },
+            &reg,
+        )
+        .unwrap();
+        reg.state.borrow_mut().enable = 1;
+        reg.state.borrow_mut().server = Some("127.0.0.1:7890".into());
+        let writes_before2 = *reg.writes.borrow();
+        reconcile_system_proxy_target_with_ops(&dir, SystemProxyTarget::Off, &reg).unwrap();
+        assert_eq!(*reg.writes.borrow(), writes_before2);
+        assert_eq!(reg.state.borrow().enable, 1);
+        assert_eq!(reg.state.borrow().server.as_deref(), Some("127.0.0.1:7890"));
+
+        // Cross-mode takeover: Manual lease -> external GPO sets AutoConfigURL without clearing ProxyEnable/ProxyServer
+        reconcile_system_proxy_target_with_ops(
+            &dir,
+            SystemProxyTarget::Manual { mixed_port: 17890 },
+            &reg,
+        )
+        .unwrap();
+        reg.state.borrow_mut().auto_config_url = Some("http://corp.example/gpo.pac".into());
+        let writes_before3 = *reg.writes.borrow();
+        reconcile_system_proxy_target_with_ops(&dir, SystemProxyTarget::Off, &reg).unwrap();
+        assert_eq!(*reg.writes.borrow(), writes_before3);
+        assert_eq!(
+            reg.state.borrow().auto_config_url.as_deref(),
+            Some("http://corp.example/gpo.pac")
         );
         let _ = fs::remove_dir_all(&dir);
     }

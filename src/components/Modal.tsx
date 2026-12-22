@@ -165,7 +165,7 @@ export function Modal({
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">{children}</div>
 
         {footer && (
-          <div className="shrink-0 px-5 py-3 border-t bg-[var(--surface-2)] flex items-center justify-end gap-2">
+          <div className="shrink-0 px-5 py-3 border-t bg-[var(--surface-2)] flex flex-wrap items-center justify-end gap-2">
             {footer}
           </div>
         )}

@@ -162,7 +162,7 @@ fn snapshot_live_dir() -> BTreeMap<String, (u64, u64)> {
 
 fn snapshot_host() -> HostSnapshot {
     let inet = format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{}",
         query_reg_value(
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
             Some("ProxyEnable")
@@ -170,6 +170,10 @@ fn snapshot_host() -> HostSnapshot {
         query_reg_value(
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
             Some("ProxyServer")
+        ),
+        query_reg_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            Some("ProxyOverride")
         ),
         query_reg_value(
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
@@ -245,6 +249,7 @@ impl IsolatedHostGuard {
 
 impl Drop for IsolatedHostGuard {
     fn drop(&mut self) {
+        self.state.pac_server.stop();
         self.state.overlay_mesh.stop();
         self.state.multipath_mux.stop();
         self.state.rate_limiter.stop_all();
@@ -1182,4 +1187,87 @@ rules:
         .await
         .is_err());
     assert_eq!(load_settings(base).brand_name, "OriginalBrand");
+}
+
+#[tokio::test]
+async fn it_06_pac_server_serves_script_without_host_drift() {
+    let guard = IsolatedHostGuard::new("it06");
+    let base = guard.base();
+    let state = &guard.state;
+
+    let node_a = spawn_socks5_stub().await;
+    let echo = spawn_http_echo_server().await;
+    let mut used = HashSet::new();
+    let mixed_port = alloc_high_port(&used);
+    used.insert(mixed_port);
+    let ctrl_port = alloc_high_port(&used);
+    used.insert(ctrl_port);
+    let pac_port = alloc_high_port(&used);
+
+    let mut settings = make_base_settings(mixed_port, ctrl_port, echo.port);
+    settings.system_proxy_enabled = true;
+    settings.system_proxy_mode = "pac".into();
+    settings.pac_port = pac_port;
+    settings.pac_custom_bypass = vec!["*.corp.example".into(), "198.51.100.0/24".into()];
+    save_settings_in_dir(base, settings, state).await.unwrap();
+
+    let yaml = format!(
+        r#"
+proxies:
+  - name: "NODE-A"
+    type: socks5
+    server: 127.0.0.1
+    port: {pa}
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "NODE-A"
+rules:
+  - MATCH,PROXY
+"#,
+        pa = node_a.port
+    );
+    seed_profile(base, "p-it06", "PAC-Base", &yaml);
+
+    let started = start_core_in_dir(base, state).await.unwrap();
+    assert!(started.running);
+    assert!(state.pac_server.is_running());
+
+    let send_pac_req = |req: &str| {
+        let req = req.to_string();
+        async move {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, pac_port))
+                .await
+                .expect("connect pac server");
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = Vec::new();
+            s.read_to_end(&mut buf).await.unwrap();
+            String::from_utf8_lossy(&buf).to_string()
+        }
+    };
+
+    let ok = send_pac_req("GET /proxy.pac HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
+    assert!(ok.starts_with("HTTP/1.1 200 OK"), "got: {}", ok);
+    assert!(ok.contains("FindProxyForURL"));
+    assert!(ok.contains(&format!("PROXY 127.0.0.1:{}; DIRECT", mixed_port)));
+    assert!(ok.contains("*.corp.example"));
+    assert!(ok.contains(r#"["198.51.100.0","255.255.255.0"]"#));
+
+    let not_found = send_pac_req("GET /bad HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
+    assert!(not_found.starts_with("HTTP/1.1 404 Not Found"));
+
+    let bad_method = send_pac_req("POST /proxy.pac HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
+    assert!(bad_method.starts_with("HTTP/1.1 405 Method Not Allowed"));
+
+    // Hot-reload bypass list while running without changing port
+    let mut updated = load_settings(base);
+    updated.pac_custom_bypass.push("*.intranet.test".into());
+    save_settings_in_dir(base, updated, state).await.unwrap();
+    let ok2 = send_pac_req("GET /proxy.pac HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
+    assert!(ok2.contains("*.intranet.test"));
+
+    stop_core_in_dir(base, state).await.unwrap();
+    assert!(!state.pac_server.is_running());
+    // IsolatedHostGuard::drop asserts zero drift on Internet Settings (incl. AutoConfigURL), Run key, :7890, and live dir.
 }

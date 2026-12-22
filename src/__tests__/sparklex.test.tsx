@@ -5193,7 +5193,8 @@ describe('SparkleX core UI & interactions', () => {
       await waitFor(() => {
         expect(view.queryByRole('alert')).toBeNull()
       })
-      expect(view.getByTestId('overlay-firewall-card').textContent).toContain('remoteip=localsubnet')
+      expect(view.getByTestId('overlay-firewall-card').textContent).toContain('remoteip=0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255')
+      expect(view.getByTestId('overlay-firewall-card').textContent).toContain('protocol=UDP')
       expect(view.getByTestId('overlay-copy-firewall-btn')).toBeTruthy()
 
       // Peer TCP ping succeeds on Tailscale virtual IP
@@ -6018,6 +6019,145 @@ describe('SparkleX core UI & interactions', () => {
         settings: prevSettings,
         profiles: prevProfiles,
         coreStatus: prevCore
+      })
+    }
+  })
+
+  it('Round 50: Dashboard 3-way PAC switcher, Settings PAC card validation/bypass/preview, and legacy systemProxyEnabled sync', async () => {
+    const { DEFAULT_ADVANCED_CUSTOMIZATION, normalizeAdvancedCustomization } = await import('../types/sparklex')
+    const prevSettings = useAppStore.getState().settings
+    const prevCore = useAppStore.getState().coreStatus
+    const prevToast = useAppStore.getState().toast
+    try {
+      await useAppStore.getState().bootstrap()
+      const base = useAppStore.getState().settings!
+      useAppStore.setState({
+        coreStatus: {
+          ...(useAppStore.getState().coreStatus ?? {
+            running: true,
+            pid: 1234,
+            mihomoPath: null,
+            version: 'v1.19.0',
+            mixedPort: 17890,
+            controllerPort: 17897,
+            configPath: '',
+            lastError: null
+          }),
+          running: true
+        },
+        settings: {
+          ...base,
+          systemProxyEnabled: false,
+          systemProxyMode: undefined,
+          pacPort: 17899,
+          pacCustomBypass: ['localhost', '127.0.0.1'],
+          advanced: {
+            ...normalizeAdvancedCustomization(base.advanced),
+            dashboardWidgets: [...DEFAULT_ADVANCED_CUSTOMIZATION.dashboardWidgets]
+          }
+        }
+      })
+
+      // 1. Legacy systemProxyEnabled=false renders '关闭', switching via patchSettings syncs both fields
+      const dash = render(<DashboardPage />)
+      const dashSwitch = await dash.findByTestId('dashboard-sysproxy-mode')
+      fireEvent.click(within(dashSwitch).getByRole('button', { name: 'PAC' }))
+      await waitFor(() => {
+        const s = useAppStore.getState().settings!
+        expect(s.systemProxyMode).toBe('pac')
+        expect(s.systemProxyEnabled).toBe(true)
+      })
+      fireEvent.click(within(dashSwitch).getByRole('button', { name: '关闭' }))
+      await waitFor(() => {
+        const s = useAppStore.getState().settings!
+        expect(s.systemProxyMode).toBe('off')
+        expect(s.systemProxyEnabled).toBe(false)
+      })
+      dash.unmount()
+
+      // 2. Settings PAC card: mode toggle, port validation, bypass add/remove, copy URL, script preview
+      const { SettingsPage } = await import('../pages/Settings')
+      const sv = render(<SettingsPage />)
+      fireEvent.click(sv.getByRole('tab', { name: '代理与内核' }))
+      expect(await sv.findByTestId('settings-pac-card')).toBeInTheDocument()
+
+      fireEvent.click(within(sv.getByTestId('settings-sysproxy-mode')).getByRole('button', { name: 'PAC 自动脚本' }))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.systemProxyMode).toBe('pac')
+        expect(useAppStore.getState().settings?.systemProxyEnabled).toBe(true)
+      })
+
+      // Collision validation against reserved port 7890
+      const portInput = sv.getByTestId('settings-pac-port')
+      fireEvent.change(portInput, { target: { value: '7890' } })
+      expect(sv.getByText(/7890\/7891\/7897/)).toBeInTheDocument()
+      fireEvent.change(portInput, { target: { value: '17999' } })
+      fireEvent.blur(portInput)
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.pacPort).toBe(17999)
+      })
+
+      // Add & remove bypass pattern
+      const bypassInput = sv.getByTestId('settings-pac-bypass-input')
+      fireEvent.change(bypassInput, { target: { value: '*.corp.example' } })
+      fireEvent.click(sv.getByTestId('settings-pac-bypass-add'))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.pacCustomBypass).toContain('*.corp.example')
+      })
+      fireEvent.click(sv.getByRole('button', { name: '移除直连规则 *.corp.example' }))
+      await waitFor(() => {
+        expect(useAppStore.getState().settings?.pacCustomBypass).not.toContain('*.corp.example')
+      })
+
+      // Preview PAC script
+      fireEvent.click(sv.getByTestId('settings-pac-preview-toggle'))
+      expect(await sv.findByTestId('settings-pac-preview-code')).toHaveTextContent('FindProxyForURL')
+      expect(sv.getByTestId('settings-pac-preview-panel')).toHaveTextContent('http://127.0.0.1:17999/proxy.pac')
+
+      // Duplicate bypass rule shows info toast instead of silently clearing
+      fireEvent.change(bypassInput, { target: { value: 'localhost' } })
+      fireEvent.click(sv.getByTestId('settings-pac-bypass-add'))
+      expect(useAppStore.getState().toast?.type).toBe('info')
+      expect(useAppStore.getState().toast?.text).toContain('已存在')
+
+      // Copy PAC URL calls fallback clipboard safely
+      const origClipboard = navigator.clipboard
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+      try {
+        fireEvent.click(sv.getByTestId('settings-copy-pac-url'))
+        await waitFor(() => {
+          expect(useAppStore.getState().toast?.text).toContain('PAC 地址')
+        })
+      } finally {
+        Object.defineProperty(navigator, 'clipboard', { value: origClipboard, configurable: true })
+      }
+
+      sv.unmount()
+
+      // 3. OverlayMesh !dirty managed launch still triggers Public network confirm modal
+      const { OverlayMeshPage } = await import('../pages/OverlayMesh')
+      const ovSpy = vi.spyOn(api, 'getOverlayMeshSnapshot').mockResolvedValueOnce({
+        ...(await api.getOverlayMeshSnapshot()),
+        windowsNetworkProfile: 'public',
+        managedEasytierRunning: false
+      })
+      try {
+        const ov = render(<OverlayMeshPage />)
+        expect(await ov.findByTestId('overlay-net-profile-badge')).toHaveTextContent('公共网络')
+        const startBtn = ov.getByRole('button', { name: /启动托管/ })
+        fireEvent.click(startBtn)
+        expect(await screen.findByTestId('overlay-public-net-modal')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: '复制防火墙命令' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: '取消' }))
+        ov.unmount()
+      } finally {
+        ovSpy.mockRestore()
+      }
+    } finally {
+      useAppStore.setState({
+        settings: prevSettings,
+        coreStatus: prevCore,
+        toast: prevToast
       })
     }
   })

@@ -1,9 +1,15 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 08:10:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.2.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R60–R61（v0.2.0）纯 Rust RFC 1928 SOCKS5 UDP 中继双审通过并推送，继续推进 R62+` ｜ 基线：`154 Rust 单测 + 69 Vitest + vite build`
+> 最后更新：`2026-12-22 08:40:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.3.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R62–R65（v0.3.0）Overlay 防火墙守卫 + 内置 PAC 与租约化 AutoConfigURL 双审通过并推送，继续推进 R66+` ｜ 基线：`160 Rust 单测 + 6 隔离集成 + 70 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R61）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R65）
+
+- **第 62–65 轮（已通过 · P1 · `v0.3.0` · 双审 `7A #3` / `7B #3` approve）：Windows 网络配置感知防火墙守卫 + 内置 PAC HTTP 服务与租约化 `AutoConfigURL`**
+  > 改动核心（R62 `9462ac2`）：`overlay_mesh.rs` 新增零子进程 Win32 COM `INetworkListManager::GetNetworks(NLM_ENUM_NETWORK_CONNECTED)` 检测当前已连接网络配置（`public > domain > private > unknown`）与跨 PowerShell/CMD 换行分隔的非回环 IPv4/IPv6 TCP+UDP 阻断命令 `build_mode_a_firewall_command(port)`；`OverlayMesh.tsx` 新增 `overlay-net-profile-badge`、`overlay-firewall-card` 与 `overlay-public-net-modal`（无论 `dirty` 与否均拦截公网启动托管进程，并内置复制按钮与 `max-w-lg` `flex-wrap` footer）
+  > 改动核心（R63–R64 `455708a`/`702f528`）：新增零依赖 `src-tauri/src/pac_server.rs`（`127.0.0.1:<pac_port>` `/proxy.pac`、JSON 转义 + 拒/转义 `U+2028`/`U+2029`、IPv4 CIDR `isInNet`、公网 IPv6 字面量不再走 `isPlainHostName` 直连、回环 `Host` 唯一性校验 `403`、`Semaphore(64)` 与 3s 读写超时、`generation` 代际防竞态）；`sysproxy.rs` 支持 `AutoConfigURL` 四值租约与双向跨模式外部接管识别（`Off <-> Manual <-> Pac`）；`yaml_engine.rs`/`proxy_pool.rs`/`multipath_mux.rs`/`overlay_mesh.rs`/`commands.rs` 统一 `pac_port` 端口冲突校验与先绑定后落盘 / 先清代理后停 PAC 的 fail-safe 顺序；`Dashboard.tsx`/`Layout.tsx`/`tray.rs`/`Settings.tsx` 接入三态模式切换、托盘子菜单与 PAC 设置卡片（`copyTextWithFallback`、防过期预览序号、溢出/无障碍与浅色 `--green-ink: #0b6e36` / 暗色 `--red-ink: #ff6b9d` WCAG AA 对比度修复）
+  > QA 验证：`PS5.1 PARSE OK`、`cargo check --all-targets` 0 错 0 警告、`cargo test --lib` **160/160**、`isolated_full_integration -- --test-threads=1` **6/6**（含 `it_06_pac_server_serves_script_without_host_drift` 与 `ProxyOverride` 宿主机基线快照）、`pnpm typecheck` 0 错、`pnpm test` **70/70**、`pnpm build` 2.41s、`node scripts/audit-layout-cdp.mjs` **380/380** 零问题零报错
+  > 独立双审：通过 — 首轮 `7A`/`7B` 捕获跨模式租约接管、端口冲突、`U+2028/2029`、公网 IPv6 直连、复制 fallback 与 `!dirty` 公网弹窗绕过；二轮捕获 PowerShell `&`/`>nul` 与 `!needs_core_restart` 裂脑顺序；三轮 **`7A #3: approve`** 与 **`7B #3: approve`**（0 CRITICAL / 0 MAJOR）
 
 - **第 60–61 轮（已通过 · P1 · `v0.2.0` · 双审 `7A #3` / `7B #2` approve）：自研旁路引擎 RFC 1928 SOCKS5 `UDP ASSOCIATE` 中继与统一 SSRF 守卫**
   > 改动核心（R60 `9938a1e`）：新增零依赖 `src-tauri/src/socks5_udp.rs`（RFC 1928 §7 IPv4/IPv6/Domain 编解码、拒非零 RSV 与 `FRAG!=0`、`socks5_upstream_udp_associate` 禁非回环/非 IP 域名与 `rep=0x07` 标记、30s/128 条/2s DNS 缓存、`bind_loopback_udp_matching`、`is_transient_udp_recv_err`）；`rate_limiter.rs` 支持直连/上游 SOCKS5 `UDP ASSOCIATE`（上下行有界 `mpsc::channel(16)` 解耦限速消除队头阻塞、`client_peer` 后移至校验通过后、`v6buf` 懒分配与异常释放）；`yaml_engine.rs` `_sx_rate_*` 开启 `udp: true`
