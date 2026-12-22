@@ -747,6 +747,13 @@ export interface PacScriptPreview {
   mode: SystemProxyMode
 }
 
+export interface HotkeyConfig {
+  toggleWindow: string
+  cycleSysproxy: string
+  toggleTun: string
+  cycleProxyMode: string
+}
+
 export interface AppSettings {
   uiMode: UiMode
   skin: SkinName
@@ -780,6 +787,10 @@ export interface AppSettings {
   startMinimized?: boolean
   closeToTray?: boolean
   autoStartCore?: boolean
+  hotkeys?: HotkeyConfig
+  floatingWidgetEnabled?: boolean
+  floatingWidgetX?: number | null
+  floatingWidgetY?: number | null
 }
 
 export interface ParsedRuleRow {

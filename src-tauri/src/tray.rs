@@ -761,6 +761,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     let base = app_data_dir();
                     let s = load_settings(&base);
                     let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
+                    app.state::<AppState>().hotkeys.stop();
                     app.state::<AppState>().pac_server.stop();
                     let _ = app.state::<AppState>().traffic_stats.flush_if_dirty();
                     app.state::<AppState>().overlay_mesh.stop();

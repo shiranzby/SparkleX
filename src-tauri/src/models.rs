@@ -863,6 +863,15 @@ fn default_pac_custom_bypass() -> Vec<String> {
     crate::pac_server::default_pac_bypass_list()
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HotkeyConfig {
+    pub toggle_window: String,
+    pub cycle_sysproxy: String,
+    pub toggle_tun: String,
+    pub cycle_proxy_mode: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -912,6 +921,14 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default = "default_true")]
     pub auto_start_core: bool,
+    #[serde(default)]
+    pub hotkeys: HotkeyConfig,
+    #[serde(default)]
+    pub floating_widget_enabled: bool,
+    #[serde(default)]
+    pub floating_widget_x: Option<i32>,
+    #[serde(default)]
+    pub floating_widget_y: Option<i32>,
 }
 
 impl Default for AppSettings {
@@ -949,6 +966,10 @@ impl Default for AppSettings {
             start_minimized: false,
             close_to_tray: true,
             auto_start_core: true,
+            hotkeys: HotkeyConfig::default(),
+            floating_widget_enabled: false,
+            floating_widget_x: None,
+            floating_widget_y: None,
         }
     }
 }

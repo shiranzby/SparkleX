@@ -4,6 +4,7 @@ pub mod commands;
 pub mod config_guard;
 pub mod egress_probe;
 pub mod fonts;
+pub mod hotkeys;
 pub mod mihomo;
 pub mod models;
 pub mod multipath_mux;
@@ -173,6 +174,7 @@ pub fn run() {
     let mux_for_exit = app_state.multipath_mux.clone();
     let overlay_for_exit = app_state.overlay_mesh.clone();
     let pac_for_exit = app_state.pac_server.clone();
+    let hotkeys_for_exit = app_state.hotkeys.clone();
     let base_for_setup = base_dir.clone();
     let base_for_exit = base_dir.clone();
     let primary_wv2_for_setup = primary_wv2_dir.clone();
@@ -221,6 +223,15 @@ pub fn run() {
                 &primary_wv2_for_setup,
                 allow_recovery_fallback,
             )?;
+
+            {
+                let init_s = storage::load_settings(&base_for_setup);
+                app.state::<AppState>().hotkeys.reconcile_if_live_app_dir(
+                    &base_for_setup,
+                    &init_s.hotkeys,
+                    app.handle(),
+                );
+            }
 
             // Lightweight background subscription auto-update scheduler (every 10 minutes after 30s warm-up)
             let app_handle_for_sub = app.handle().clone();
@@ -391,6 +402,7 @@ pub fn run() {
                     let base = storage::app_data_dir();
                     let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base, &s, false);
                     let state = window.app_handle().state::<AppState>();
+                    state.hotkeys.stop();
                     state.pac_server.stop();
                     let _ = state.traffic_stats.flush_if_dirty();
                     state.overlay_mesh.stop();
@@ -528,6 +540,7 @@ pub fn run() {
                 if is_primary_for_exit.load(std::sync::atomic::Ordering::Acquire) {
                     let s = storage::load_settings(&base_for_exit);
                     let _ = sysproxy::reconcile_system_proxy_if_live_app_dir(&base_for_exit, &s, false);
+                    hotkeys_for_exit.stop();
                     pac_for_exit.stop();
                     let _ = traffic_for_exit.flush_if_dirty();
                     overlay_for_exit.stop();

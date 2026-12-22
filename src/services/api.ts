@@ -106,7 +106,16 @@ let mockSettings: AppSettings = {
   appDefaultProxyGroup: '',
   appTunIntegration: false,
   directBypassLanTargets: [],
-  directBypassExcludeGateway: true
+  directBypassExcludeGateway: true,
+  hotkeys: {
+    toggleWindow: '',
+    cycleSysproxy: '',
+    toggleTun: '',
+    cycleProxyMode: ''
+  },
+  floatingWidgetEnabled: false,
+  floatingWidgetX: null,
+  floatingWidgetY: null
 }
 
 let mockProfiles: ProfileStore = {
@@ -396,6 +405,30 @@ export const api = {
 
   async saveSettings(settings: AppSettings): Promise<AppSettings> {
     if (isTauriEnv()) return tauriInvoke('save_settings_cmd', { settings })
+    if (settings.hotkeys) {
+      const seen = new Set<string>()
+      const entries: Array<[string, string]> = [
+        ['显隐主窗口', settings.hotkeys.toggleWindow],
+        ['切换系统代理模式', settings.hotkeys.cycleSysproxy],
+        ['切换 TUN 开关', settings.hotkeys.toggleTun],
+        ['切换代理模式', settings.hotkeys.cycleProxyMode]
+      ]
+      for (const [label, raw] of entries) {
+        const trimmed = (raw || '').trim()
+        if (!trimmed) continue
+        const parts = trimmed.split('+').map((p) => p.trim()).filter(Boolean)
+        const hasMod = parts.some((p) => /^(CTRL|CONTROL|ALT|SHIFT|WIN|META|SUPER)$/i.test(p))
+        const nonMods = parts.filter((p) => !/^(CTRL|CONTROL|ALT|SHIFT|WIN|META|SUPER)$/i.test(p))
+        if (!hasMod || nonMods.length !== 1) {
+          throw new Error(`全局快捷键格式非法（须含修饰键与单个主键）：${label}`)
+        }
+        const key = trimmed.toUpperCase()
+        if (seen.has(key)) {
+          throw new Error(`快捷键冲突：「${label}」的 ${trimmed} 已被其他动作占用`)
+        }
+        seen.add(key)
+      }
+    }
     mockSettings = structuredClone(settings)
     return structuredClone(mockSettings)
   },

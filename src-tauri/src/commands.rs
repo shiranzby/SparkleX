@@ -358,6 +358,7 @@ pub struct AppState {
     pub multipath_mux: Arc<MultipathMuxManager>,
     pub overlay_mesh: Arc<OverlayMeshManager>,
     pub pac_server: Arc<crate::pac_server::PacServerManager>,
+    pub hotkeys: Arc<crate::hotkeys::HotkeyManager>,
     pub telemetry_tracker: Mutex<TelemetrySpeedTracker>,
     pub group_sel_lock: Mutex<()>,
     pub select_proxy_lock: Arc<tokio::sync::Mutex<()>>,
@@ -393,6 +394,7 @@ impl AppState {
             multipath_mux: Arc::new(MultipathMuxManager::default()),
             overlay_mesh: Arc::new(OverlayMeshManager::default()),
             pac_server: Arc::new(crate::pac_server::PacServerManager::default()),
+            hotkeys: Arc::new(crate::hotkeys::HotkeyManager::default()),
             telemetry_tracker: Mutex::new(TelemetrySpeedTracker::default()),
             group_sel_lock: Mutex::new(()),
             select_proxy_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -865,6 +867,7 @@ pub(crate) fn validate_settings_input(settings: &AppSettings) -> Result<(), Stri
             return Err("PAC 自定义直连规则包含非法字符或超过 256 字符".to_string());
         }
     }
+    crate::hotkeys::validate_hotkey_config(&settings.hotkeys)?;
     for (label, raw) in [
         ("geox-url.geoip", settings.advanced.geox_geoip_url.trim()),
         ("geox-url.geosite", settings.advanced.geox_geosite_url.trim()),
@@ -1423,6 +1426,7 @@ async fn save_settings_unlocked(
     }
 
     settings.system_proxy_mode = settings.effective_system_proxy_mode().to_string();
+    crate::hotkeys::normalize_hotkey_config(&mut settings.hotkeys);
     let was_running = state.mihomo.status(base, &old_settings).running;
     if !path_changed && !settings_affect_runtime_yaml(&old_settings, &settings) {
         settings.advanced.normalize();
@@ -1795,6 +1799,11 @@ pub async fn save_settings_cmd(
 ) -> Result<AppSettings, String> {
     let base = app_data_dir();
     let res = save_settings_in_dir(&base, settings, &state).await;
+    if let Ok(ref saved) = res {
+        state
+            .hotkeys
+            .reconcile_if_live_app_dir(&base, &saved.hotkeys, &app);
+    }
     crate::tray::refresh_tray(&app);
     res
 }
@@ -4485,6 +4494,9 @@ pub async fn import_local_backup_cmd(
     let base = app_data_dir();
     let _tx = state.tx_lock.lock().await;
     let res = restore_backup_with_rollback_in_dir(&base, &raw_json, &state).await?;
+    state
+        .hotkeys
+        .reconcile_if_live_app_dir(&base, &res.hotkeys, &app);
     let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "backup-restored");
     Ok(res)
 }
@@ -4521,6 +4533,9 @@ pub async fn webdav_restore_backup_cmd(
     let raw_json = webdav_download_backup_json(&webdav_cfg, &filename, false).await?;
     let _tx = state.tx_lock.lock().await;
     let res = restore_backup_with_rollback_in_dir(&base, &raw_json, &state).await?;
+    state
+        .hotkeys
+        .reconcile_if_live_app_dir(&base, &res.hotkeys, &app);
     let _ = tauri::Emitter::emit(&app, "sparklex://state-changed", "backup-restored");
     Ok(res)
 }
