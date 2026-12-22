@@ -47,6 +47,7 @@ import {
   type RuleProviderView,
   type RunningProcessInfo,
   type ServiceStatusSnapshot,
+  type UrlSchemeStatus,
   type SixLayerAuditReport,
   type SystemConnectionsSnapshot,
   type TargetLatencyProbe,
@@ -2394,7 +2395,30 @@ export const api = {
       ],
       elapsedMs: 12
     }
+  },
+
+  async getUrlSchemeStatus(): Promise<UrlSchemeStatus> {
+    if (isTauriEnv()) return tauriInvoke('get_url_scheme_status_cmd')
+    return { ...mockUrlSchemeStatus }
+  },
+
+  async setUrlSchemeEnabled(enabled: boolean): Promise<UrlSchemeStatus> {
+    if (isTauriEnv()) return tauriInvoke('set_url_scheme_enabled_cmd', { enabled })
+    mockUrlSchemeStatus.clashRegistered = enabled
+    mockUrlSchemeStatus.mihomoRegistered = enabled
+    mockUrlSchemeStatus.registeredExe = enabled ? `"${mockUrlSchemeStatus.currentExe}" "%1"` : null
+    return { ...mockUrlSchemeStatus }
   }
+}
+
+const mockUrlSchemeStatus: UrlSchemeStatus = {
+  clashRegistered: false,
+  mihomoRegistered: false,
+  registeredExe: null,
+  currentExe: 'C:\\Users\\Demo\\AppData\\Local\\Programs\\SparkleX\\SparkleX.exe',
+  portableMode: false,
+  dataDir: 'C:\\Users\\Demo\\AppData\\Local\\SparkleX',
+  canManage: true
 }
 
 const mockOverrides: OverrideStore = { items: [] }

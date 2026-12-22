@@ -2189,6 +2189,18 @@ pub async fn query_mihomo_dns_cmd(
 }
 
 #[tauri::command]
+pub fn get_url_scheme_status_cmd() -> crate::url_scheme::UrlSchemeStatus {
+    let base = app_data_dir();
+    crate::url_scheme::get_url_scheme_status(&base)
+}
+
+#[tauri::command]
+pub fn set_url_scheme_enabled_cmd(enabled: bool) -> Result<crate::url_scheme::UrlSchemeStatus, String> {
+    let base = app_data_dir();
+    crate::url_scheme::set_url_scheme_enabled(&base, enabled)
+}
+
+#[tauri::command]
 pub fn get_font_inventory_cmd() -> FontInventory {
     let base = app_data_dir();
     let _ = ensure_dirs(&base);

@@ -53,6 +53,7 @@ import {
   type NavPage,
   type PacScriptPreview,
   type ServiceStatusSnapshot,
+  type UrlSchemeStatus,
   type SystemProxyMode
 } from '../types/sparklex'
 
@@ -360,6 +361,10 @@ export function SettingsPage() {
   const [recordingHotkey, setRecordingHotkey] = useState<keyof HotkeyConfig | null>(null)
   const [hotkeyErr, setHotkeyErr] = useState<string | null>(null)
   const [serviceStatus, setServiceStatus] = useState<ServiceStatusSnapshot | null>(null)
+  const [urlSchemeStatus, setUrlSchemeStatus] = useState<UrlSchemeStatus | null>(null)
+  const [urlSchemeBusy, setUrlSchemeBusy] = useState(false)
+  const urlSchemeBusyRef = useRef(false)
+  const [urlSchemeErr, setUrlSchemeErr] = useState<string | null>(null)
   const [serviceLoading, setServiceLoading] = useState(false)
   const [serviceError, setServiceError] = useState<string | null>(null)
   const [serviceBusy, setServiceBusy] = useState<'install' | 'uninstall' | null>(null)
@@ -708,6 +713,42 @@ export function SettingsPage() {
     if (tab !== 'proxy_core' || serviceBusyRef.current) return
     void loadServiceStatus()
   }, [tab, loadServiceStatus])
+
+  useEffect(() => {
+    if (tab !== 'proxy_core') return
+    let cancelled = false
+    void api
+      .getUrlSchemeStatus()
+      .then((st) => {
+        if (!cancelled) {
+          setUrlSchemeStatus(st)
+          setUrlSchemeErr(null)
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setUrlSchemeErr(String(e))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab])
+
+  const handleToggleUrlScheme = async (enabled: boolean) => {
+    if (urlSchemeBusyRef.current) return
+    urlSchemeBusyRef.current = true
+    setUrlSchemeBusy(true)
+    setUrlSchemeErr(null)
+    try {
+      const next = await api.setUrlSchemeEnabled(enabled)
+      setUrlSchemeStatus(next)
+      notify('ok', enabled ? '已注册 HKCU clash:// 与 mihomo:// 协议关联' : '已解除 clash:// 与 mihomo:// 协议关联')
+    } catch (e) {
+      setUrlSchemeErr(String(e))
+    } finally {
+      urlSchemeBusyRef.current = false
+      setUrlSchemeBusy(false)
+    }
+  }
 
   const handleConfirmServiceAction = async () => {
     if (serviceBusyRef.current) return
@@ -3544,6 +3585,55 @@ export function SettingsPage() {
                   <span className="text-[11px] text-[var(--amber-ink)]">隔离数据目录已禁用服务变更</span>
                 )}
               </div>
+            </div>
+
+            <div className="sx-card p-5 space-y-3" data-testid="settings-portable-scheme-card">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ink)]">便携模式与协议关联</h2>
+                <span
+                  data-testid="settings-portable-badge"
+                  className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                    urlSchemeStatus?.portableMode
+                      ? 'bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                      : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
+                  }`}
+                >
+                  {urlSchemeStatus?.portableMode ? '便携模式 (exe/data)' : '标准模式'}
+                </span>
+              </div>
+              <div className="text-[11px] font-mono text-[var(--ink-2)] break-all">
+                数据目录：{urlSchemeStatus?.dataDir ?? '读取中...'}
+              </div>
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--ink)]">
+                    注册 `clash://` / `mihomo://` 协议关联（HKCU · 免提权）
+                  </div>
+                  <div className="text-[11px] text-[var(--muted)] mt-0.5">
+                    仅写入当前用户注册表 `HKEY_CURRENT_USER\Software\Classes`，点击订阅导入链接自动唤起 SparkleX
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={Boolean(
+                    urlSchemeStatus?.clashRegistered && urlSchemeStatus?.mihomoRegistered
+                  )}
+                  disabled={urlSchemeBusy || urlSchemeStatus === null || !urlSchemeStatus.canManage}
+                  ariaLabel="注册 clash 与 mihomo 协议关联"
+                  onChange={(next) => void handleToggleUrlScheme(next)}
+                />
+              </div>
+              {urlSchemeErr && (
+                <div
+                  role="alert"
+                  data-testid="settings-url-scheme-error"
+                  className="text-[11px] text-[var(--red-ink)] bg-[var(--red-bg)] px-3 py-2 rounded-lg"
+                >
+                  {urlSchemeErr}
+                </div>
+              )}
+              {urlSchemeStatus?.canManage === false && (
+                <span className="text-[11px] text-[var(--amber-ink)]">隔离数据目录已禁用注册表修改</span>
+              )}
             </div>
 
             <div className="sx-card p-5 space-y-3" data-testid="settings-backup-webdav-card">

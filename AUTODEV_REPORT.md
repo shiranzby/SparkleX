@@ -1,9 +1,13 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 11:21:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.7.2`） ｜ 自主级别：`L3` ｜ 当前阶段：`R89–R90（v0.7.2）连接/日志/代理节点效率增强通过，继续推进 R91–R92（便携模式与 HKCU URL Scheme）` ｜ 基线：`171 Rust 单测 + 7 隔离集成 + 77 Vitest + 380 CDP`
+> 最后更新：`2026-12-22 11:24:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.7.3`） ｜ 自主级别：`L3` ｜ 当前阶段：`R91–R92（v0.7.3）便携模式与 HKCU URL Scheme 通过，继续推进 R93–R95（v0.8.0 内核校验更新/CI/文档与双审）` ｜ 基线：`173 Rust 单测 + 7 隔离集成 + 78 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R90）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R92）
+
+- **第 91–92 轮（已通过 · P1 · `v0.7.3`）：便携模式 (`portable.flag` / `<exe_dir>/data`) + 纯 `winreg` 免提权 `HKCU` `clash://`/`mihomo://` 协议关联**
+  > 改动核心：`storage.rs` 新增 `resolve_data_dir_with` 与 `is_portable_mode()`（优先级：`SPARKLEX_DATA_DIR` > 无重解析点的 `<exe_dir>/data` > `%LOCALAPPDATA%\SparkleX`，且 `SPARKLEX_DATA_DIR` 非空时 `is_isolated_data_dir` 恒为 `true`、`is_live_app_dir` 恒为 `false`）；新增零新依赖 `src-tauri/src/url_scheme.rs`（直调 `winreg` 读写 `HKCU\Software\Classes\{clash,mihomo}`、严格校验 `.exe`/引号/控制字符/重解析点、卸载仅移除指向 SparkleX 的键、隔离目录硬拒写入）；`commands.rs`/`lib.rs` 注册 `get_url_scheme_status_cmd`/`set_url_scheme_enabled_cmd`；`Settings.tsx` Tab 3 新增「便携模式与协议关联」卡片（`urlSchemeBusyRef` 防双击）；补齐 Rust + 前端单测
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`cargo test --lib` **173/173**、`isolated_full_integration -- --test-threads=1` **7/7**（单测重跑 `it_02` 零宿主机漂移）、`pnpm typecheck` 0 错、`pnpm test` **78/78**、`pnpm build` 2.46s
 
 - **第 89–90 轮（已通过 · P1 · `v0.7.2`）：Connections CSV 防公式注入导出 / 暂停标识、Logs 安全正则与自动滚动锁、Proxies 自定义正则节点标签**
   > 改动核心：新增 `src/utils/powerFeatures.ts`（`neutralizeCsvCell` 拦截 `=+-@\t\r` 及前导空白公式注入、`safeCompileRegex` 上限 128/64、`compileNodeTagRules` 预编译正则）；`Connections.tsx` 新增 `connections-export-csv-btn`、`connections-pause-btn` 与 `connections-paused-badge`；`Logs.tsx` 新增 `logs-regex-toggle`（`role="alert"` 内联校验）与 `logs-autoscroll-toggle`；`Proxies.tsx` 新增 `proxies-tags-btn` 管理弹窗（最多 16 条本地规则）、节点卡片标签胶囊与快捷标签筛选栏；补齐 Round 57 单测

@@ -6908,4 +6908,26 @@ describe('SparkleX core UI & interactions', () => {
       useAppStore.setState({ settings: prevSettings })
     }
   })
+
+  it('R91-R92: Settings portable mode & HKCU URL scheme card renders status and toggles cleanly', async () => {
+    const prevSettings = useAppStore.getState().settings
+    try {
+      await useAppStore.getState().bootstrap()
+      const { SettingsPage } = await import('../pages/Settings')
+      const sv = render(<SettingsPage />)
+      fireEvent.click(await sv.findByRole('tab', { name: '代理与内核' }))
+      expect(await sv.findByTestId('settings-portable-scheme-card')).toBeInTheDocument()
+      expect(sv.getByTestId('settings-portable-badge')).toHaveTextContent('标准模式')
+      const sw = sv.getByRole('switch', { name: '注册 clash 与 mihomo 协议关联' })
+      await waitFor(() => expect(sw).not.toBeDisabled())
+      expect(sw).toHaveAttribute('aria-checked', 'false')
+      fireEvent.click(sw)
+      await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
+      fireEvent.click(sw)
+      await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+      sv.unmount()
+    } finally {
+      useAppStore.setState({ settings: prevSettings })
+    }
+  })
 })

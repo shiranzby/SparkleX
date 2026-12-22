@@ -13,24 +13,84 @@ use crate::models::{
     UserRuleOverride,
 };
 
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+fn env_data_dir_override() -> Option<PathBuf> {
+    std::env::var("SPARKLEX_DATA_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Resolves SparkleX data directory and whether Portable Mode is active.
+/// Priority:
+/// 1. Non-empty `SPARKLEX_DATA_DIR` env override -> `(path, false)`
+/// 2. `<exe_dir>/data` when `portable.flag` file or `data/` directory exists (no reparse points) -> `(data_dir, true)`
+/// 3. `%LOCALAPPDATA%\SparkleX` -> `$HOME/.sparklex` -> `<temp>/SparkleX` -> `(path, false)`
+pub fn resolve_data_dir_with(
+    env_override: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+    local_app_data: Option<PathBuf>,
+    home_dir: Option<PathBuf>,
+) -> (PathBuf, bool) {
+    if let Some(custom) = env_override {
+        if !custom.as_os_str().is_empty() {
+            return (custom, false);
+        }
+    }
+    if let Some(ed) = exe_dir {
+        if !crate::service_ipc::has_reparse_point_in_ancestry(ed) {
+            let flag = ed.join("portable.flag");
+            let data = ed.join("data");
+            let flag_ok = flag.is_file() && !crate::service_ipc::has_reparse_point_in_ancestry(&flag);
+            let data_ok = data.is_dir() && !crate::service_ipc::has_reparse_point_in_ancestry(&data);
+            if (flag_ok || data_ok) && !crate::service_ipc::has_reparse_point_in_ancestry(&data) {
+                return (data, true);
+            }
+        }
+    }
+    if let Some(local) = local_app_data {
+        return (local.join("SparkleX"), false);
+    }
+    if let Some(home) = home_dir {
+        return (home.join(".sparklex"), false);
+    }
+    (std::env::temp_dir().join("SparkleX"), false)
+}
+
 pub fn default_app_data_dir() -> PathBuf {
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        return PathBuf::from(local).join("SparkleX");
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".sparklex");
-    }
-    std::env::temp_dir().join("SparkleX")
+    resolve_data_dir_with(
+        None,
+        current_exe_dir().as_deref(),
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+    .0
 }
 
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(custom) = std::env::var("SPARKLEX_DATA_DIR") {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    default_app_data_dir()
+    resolve_data_dir_with(
+        env_data_dir_override(),
+        current_exe_dir().as_deref(),
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+    .0
+}
+
+pub fn is_portable_mode() -> bool {
+    resolve_data_dir_with(
+        env_data_dir_override(),
+        current_exe_dir().as_deref(),
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+    .1
 }
 
 fn normalized_dir_key(path: &Path) -> String {
@@ -41,10 +101,16 @@ fn normalized_dir_key(path: &Path) -> String {
 }
 
 pub fn is_isolated_data_dir(base: &Path) -> bool {
+    if env_data_dir_override().is_some() {
+        return true;
+    }
     normalized_dir_key(base) != normalized_dir_key(&default_app_data_dir())
 }
 
 pub fn is_live_app_dir(base: &Path) -> bool {
+    if env_data_dir_override().is_some() {
+        return false;
+    }
     !is_isolated_data_dir(base) && normalized_dir_key(base) == normalized_dir_key(&app_data_dir())
 }
 
@@ -481,5 +547,42 @@ mod tests {
         drop(lock_b1);
         let _ = fs::remove_dir_all(&dir_a);
         let _ = fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn resolve_data_dir_priority_and_portable_mode() {
+        let tmp = std::env::temp_dir().join(format!("sparklex-portable-{}", Uuid::new_v4().simple()));
+        let exe_dir = tmp.join("app");
+        let local_app = tmp.join("local");
+        let home_dir = tmp.join("home");
+        let env_dir = tmp.join("env");
+        fs::create_dir_all(&exe_dir).unwrap();
+
+        let (p1, portable1) = resolve_data_dir_with(None, Some(&exe_dir), Some(local_app.clone()), Some(home_dir.clone()));
+        assert_eq!(p1, local_app.join("SparkleX"));
+        assert!(!portable1);
+
+        fs::write(exe_dir.join("portable.flag"), b"").unwrap();
+        let (p2, portable2) = resolve_data_dir_with(None, Some(&exe_dir), Some(local_app.clone()), Some(home_dir.clone()));
+        assert_eq!(p2, exe_dir.join("data"));
+        assert!(portable2);
+
+        let _ = fs::remove_file(exe_dir.join("portable.flag"));
+        fs::create_dir_all(exe_dir.join("data")).unwrap();
+        let (p3, portable3) = resolve_data_dir_with(None, Some(&exe_dir), Some(local_app.clone()), Some(home_dir.clone()));
+        assert_eq!(p3, exe_dir.join("data"));
+        assert!(portable3);
+
+        let (p4, portable4) = resolve_data_dir_with(Some(env_dir.clone()), Some(&exe_dir), Some(local_app.clone()), Some(home_dir.clone()));
+        assert_eq!(p4, env_dir);
+        assert!(!portable4);
+
+        let plain_exe = tmp.join("plain");
+        fs::create_dir_all(&plain_exe).unwrap();
+        let (p5, portable5) = resolve_data_dir_with(None, Some(&plain_exe), None, Some(home_dir.clone()));
+        assert_eq!(p5, home_dir.join(".sparklex"));
+        assert!(!portable5);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

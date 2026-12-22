@@ -1624,3 +1624,13 @@ export interface DnsQueryResponse {
   answers: DnsQueryAnswer[]
   elapsedMs: number
 }
+
+export interface UrlSchemeStatus {
+  clashRegistered: boolean
+  mihomoRegistered: boolean
+  registeredExe: string | null
+  currentExe: string
+  portableMode: boolean
+  dataDir: string
+  canManage: boolean
+}
