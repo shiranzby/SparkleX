@@ -24,6 +24,11 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CodeEditor } from '../components/CodeEditor'
+import {
+  WORKSPACE_PRESETS,
+  exportWorkspacePresetJson,
+  parseWorkspacePresetJson
+} from '../utils/workspacePresets'
 import { CSelect, type CSelectOption } from '../components/CSelect'
 import { NAV_ITEMS } from '../components/Layout'
 import { Modal } from '../components/Modal'
@@ -364,6 +369,9 @@ export function SettingsPage() {
   const activeTabRef = useRef<SettingsTab>(tab)
   activeTabRef.current = tab
   const [customCssDraft, setCustomCssDraft] = useState(adv.customCss)
+  const [presetImportOpen, setPresetImportOpen] = useState(false)
+  const [presetImportText, setPresetImportText] = useState('')
+  const [presetImportErr, setPresetImportErr] = useState<string | null>(null)
   const [accentHexDraft, setAccentHexDraft] = useState(adv.accentColor)
   const [showSecret, setShowSecret] = useState(false)
   const [fontSizeDraft, setFontSizeDraft] = useState(settings?.font.fontSize ?? 14)
@@ -1560,6 +1568,138 @@ export function SettingsPage() {
         <div role="tabpanel" aria-label="外观与字体" className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           {/* Left Column */}
           <div className="space-y-4">
+            <div className="sx-card p-5 space-y-3" data-testid="settings-workspace-presets-card">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-[var(--brand)]" />
+                  <h2 className="text-sm font-semibold text-[var(--ink)]">工作区与外观预设</h2>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="workspace-preset-export-btn"
+                    className="sx-btn text-xs min-h-[28px] px-2.5 py-1"
+                    onClick={() => {
+                      const themeAttr =
+                        document.documentElement.getAttribute('data-theme') === 'dark'
+                          ? 'dark'
+                          : 'light'
+                      const json = exportWorkspacePresetJson(adv, themeAttr)
+                      void copyTextWithFallback(json).then((ok) =>
+                        notify(
+                          ok ? 'ok' : 'err',
+                          ok ? '已复制不含密钥的外观预设 JSON' : '复制预设 JSON 失败'
+                        )
+                      )
+                    }}
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>导出预设</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="workspace-preset-import-btn"
+                    className="sx-btn text-xs min-h-[28px] px-2.5 py-1"
+                    onClick={() => {
+                      setPresetImportText('')
+                      setPresetImportErr(null)
+                      setPresetImportOpen(true)
+                    }}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>导入预设</span>
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {WORKSPACE_PRESETS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`workspace-preset-${item.id}`}
+                    className="text-left p-2.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] hover:border-[var(--brand)] transition-colors cursor-pointer"
+                    onClick={() => {
+                      void patchAdvanced(item.preset)
+                        .then(() => notify('ok', `已应用预设「${item.name}」`))
+                        .catch((e) => notify('err', String(e)))
+                    }}
+                  >
+                    <div className="text-xs font-semibold text-[var(--ink)]">{item.name}</div>
+                    <div className="text-[11px] text-[var(--ink-2)] mt-0.5 leading-snug">
+                      {item.description}
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <Modal
+                open={presetImportOpen}
+                title="导入工作区外观预设 JSON"
+                subtitle="仅允许外观与布局白名单字段（<= 64 KiB），自动拒绝路径、自定义 CSS 与密钥字段"
+                onClose={() => setPresetImportOpen(false)}
+                widthClass="max-w-lg"
+                footer={
+                  <>
+                    <button
+                      type="button"
+                      className="sx-btn"
+                      onClick={() => setPresetImportOpen(false)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="workspace-preset-import-confirm"
+                      className="sx-btn sx-btn-primary"
+                      onClick={() => {
+                        try {
+                          const parsed = parseWorkspacePresetJson(presetImportText)
+                          setPresetImportErr(null)
+                          if (parsed.theme) {
+                            document.documentElement.setAttribute('data-theme', parsed.theme)
+                            document.documentElement.setAttribute('data-mode', parsed.theme)
+                          }
+                          void patchAdvanced(parsed.preset)
+                            .then(() => {
+                              setPresetImportOpen(false)
+                              notify('ok', '已导入工作区外观预设')
+                            })
+                            .catch((e) => setPresetImportErr(String(e)))
+                        } catch (e) {
+                          setPresetImportErr(e instanceof Error ? e.message : String(e))
+                        }
+                      }}
+                    >
+                      校验并应用
+                    </button>
+                  </>
+                }
+              >
+                <div className="space-y-2.5">
+                  {presetImportErr && (
+                    <div
+                      role="alert"
+                      data-testid="workspace-preset-import-error"
+                      className="text-xs text-[var(--red-ink)] bg-[var(--red-bg)] px-3 py-2 rounded-lg"
+                    >
+                      {presetImportErr}
+                    </div>
+                  )}
+                  <textarea
+                    aria-label="预设 JSON 内容"
+                    data-testid="workspace-preset-import-textarea"
+                    rows={8}
+                    value={presetImportText}
+                    onChange={(e) => {
+                      setPresetImportText(e.target.value)
+                      if (presetImportErr) setPresetImportErr(null)
+                    }}
+                    placeholder='{"schema":"sparklex-workspace-preset","version":1,"preset":{"sidebarStyle":"soft"}}'
+                    className="sx-input font-mono text-xs"
+                  />
+                </div>
+              </Modal>
+            </div>
+
             <div className="sx-card p-5 space-y-4">
               <div className="flex items-center gap-2">
                 <Type className="w-4 h-4 text-[var(--brand)]" />

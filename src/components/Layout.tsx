@@ -44,6 +44,8 @@ import {
   normalizeAdvancedCustomization,
   type NavPage
 } from '../types/sparklex'
+import { CommandPalette, type CommandPaletteAction } from './CommandPalette'
+import { copyTextWithFallback } from '../utils/clipboard'
 import { initThemeToggle, type ShiranThemeController } from '../vendor/shiran-theme-v5.js'
 
 const ScrollParentContext = createContext<HTMLElement | null>(null)
@@ -97,6 +99,7 @@ export function Layout({ children }: { children: ReactNode }) {
   } = useAppStore()
 
   const [sidebarEditOpen, setSidebarEditOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const navEditActive = sidebarEditOpen || layoutEditMode
 
   const exitNavEdit = useCallback(() => {
@@ -232,7 +235,10 @@ export function Layout({ children }: { children: ReactNode }) {
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
 
       const key = e.key.toLowerCase()
-      if (key === 'f') {
+      if (key === 'k') {
+        e.preventDefault()
+        setPaletteOpen(true)
+      } else if (key === 'f') {
         const input = document.querySelector<HTMLInputElement>(
           'input[data-page-search="true"]:not([disabled])'
         )
@@ -361,6 +367,94 @@ export function Layout({ children }: { children: ReactNode }) {
     if (activeRow) observer.observe(activeRow)
     return () => observer.disconnect()
   }, [page, visibleItems, syncNavSlider])
+
+  const paletteActions = useMemo<CommandPaletteAction[]>(() => {
+    const navActions: CommandPaletteAction[] = NAV_ITEMS.map((item) => ({
+      id: `nav-${item.id}`,
+      group: '页面',
+      label: item.label,
+      keywords: item.id,
+      run: () => setPage(item.id)
+    }))
+    const mixedPort = settings?.mixedPort ?? 17890
+    const modeActions: CommandPaletteAction[] = [
+      {
+        id: 'mode-rule',
+        group: '模式',
+        label: '切换代理模式：规则',
+        keywords: 'rule 规则',
+        run: async () => {
+          const cur = useAppStore.getState().settings
+          if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'rule' })
+          notify('ok', '已切换至规则模式')
+        }
+      },
+      {
+        id: 'mode-global',
+        group: '模式',
+        label: '切换代理模式：全局',
+        keywords: 'global 全局',
+        run: async () => {
+          const cur = useAppStore.getState().settings
+          if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'global' })
+          notify('ok', '已切换至全局模式')
+        }
+      },
+      {
+        id: 'mode-direct',
+        group: '模式',
+        label: '切换代理模式：直连',
+        keywords: 'direct 直连',
+        run: async () => {
+          const cur = useAppStore.getState().settings
+          if (cur) await useAppStore.getState().updateSettings({ ...cur, proxyMode: 'direct' })
+          notify('ok', '已切换至直连模式')
+        }
+      }
+    ]
+    const utilActions: CommandPaletteAction[] = [
+      {
+        id: 'core-toggle',
+        group: '内核',
+        label: coreStatus?.running ? '停止托管 Mihomo 内核' : '启动托管 Mihomo 内核',
+        keywords: 'core start stop mihomo 内核',
+        run: async () => {
+          if (coreStatus?.running) {
+            await api.stopCore()
+            notify('ok', '已停止内核')
+          } else {
+            await api.startCore()
+            notify('ok', '已启动内核')
+          }
+          await useAppStore.getState().refreshCore()
+        }
+      },
+      {
+        id: 'theme-toggle',
+        group: '外观',
+        label: '切换浅色 / 深色主题',
+        keywords: 'theme dark light 主题',
+        run: async () => {
+          const ctrl = themeCtrlRef.current
+          if (ctrl) {
+            await ctrl.setTheme(ctrl.theme === 'dark' ? 'light' : 'dark')
+          }
+        }
+      },
+      {
+        id: 'copy-proxy-env',
+        group: '工具',
+        label: `复制 PowerShell 代理环境变量 (:${mixedPort})`,
+        keywords: 'env proxy powershell copy 代理',
+        run: async () => {
+          const cmd = `$env:HTTP_PROXY="http://127.0.0.1:${mixedPort}"; $env:HTTPS_PROXY="http://127.0.0.1:${mixedPort}"`
+          const ok = await copyTextWithFallback(cmd)
+          notify(ok ? 'ok' : 'err', ok ? '已复制代理环境变量命令' : '复制失败')
+        }
+      }
+    ]
+    return [...modeActions, ...utilActions, ...navActions]
+  }, [coreStatus?.running, notify, setPage, settings?.mixedPort])
 
   return (
     <>
@@ -628,6 +722,12 @@ export function Layout({ children }: { children: ReactNode }) {
         </main>
       </div>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        actions={paletteActions}
+        onClose={() => setPaletteOpen(false)}
+      />
 
       {toast && (
         <div

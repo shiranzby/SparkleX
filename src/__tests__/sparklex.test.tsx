@@ -6706,4 +6706,85 @@ describe('SparkleX core UI & interactions', () => {
       useAppStore.setState({ settings: prevSettings, profiles: prevProfiles })
     }
   })
+
+  it('Round 55: Workspace presets allowlist export/import and Ctrl+K CommandPalette navigation/focus restore', async () => {
+    const {
+      exportWorkspacePresetJson,
+      parseWorkspacePresetJson
+    } = await import('../utils/workspacePresets')
+    const { normalizeAdvancedCustomization } = await import('../types/sparklex')
+    const { Layout } = await import('../components/Layout')
+    const { SettingsPage } = await import('../pages/Settings')
+
+    // 1. Export omits customCss & wallpaperDataPath; import rejects unknown/secret keys & >64 KiB
+    const adv = normalizeAdvancedCustomization({
+      accentColor: '#006FEE',
+      customCss: 'body { color: red; }',
+      wallpaperDataPath: 'C:\\secret.png'
+    })
+    const exported = exportWorkspacePresetJson(adv, 'dark')
+    expect(exported).not.toContain('customCss')
+    expect(exported).not.toContain('secret.png')
+    const parsed = parseWorkspacePresetJson(exported)
+    expect(parsed.theme).toBe('dark')
+    expect(parsed.preset.accentColor).toBe('#006FEE')
+
+    expect(() =>
+      parseWorkspacePresetJson(
+        JSON.stringify({
+          schema: 'sparklex-workspace-preset',
+          version: 1,
+          preset: { customCss: 'evil' }
+        })
+      )
+    ).toThrow(/不允许/)
+    expect(() =>
+      parseWorkspacePresetJson(' '.repeat(65 * 1024))
+    ).toThrow(/64 KiB/)
+
+    const prevSettings = useAppStore.getState().settings
+    const prevPage = useAppStore.getState().page
+    try {
+      await useAppStore.getState().bootstrap()
+
+      // 2. SettingsPage applies named preset & validates bad JSON import inline
+      const sv = render(<SettingsPage />)
+      expect(await sv.findByTestId('settings-workspace-presets-card')).toBeInTheDocument()
+      fireEvent.click(sv.getByTestId('workspace-preset-glass-acrylic'))
+      await waitFor(() =>
+        expect(useAppStore.getState().settings?.advanced?.wallpaperPreset).toBe('aurora')
+      )
+      fireEvent.click(sv.getByTestId('workspace-preset-import-btn'))
+      const badTa = await screen.findByTestId('workspace-preset-import-textarea')
+      fireEvent.change(badTa, { target: { value: '{"schema":"bad"}' } })
+      fireEvent.click(screen.getByTestId('workspace-preset-import-confirm'))
+      expect(await screen.findByTestId('workspace-preset-import-error')).toHaveAttribute(
+        'role',
+        'alert'
+      )
+      fireEvent.keyDown(window, { key: 'Escape' })
+      sv.unmount()
+
+      // 3. Layout Ctrl+K opens CommandPalette, filters, navigates on Enter, and Escape restores focus
+      const lv = render(
+        <Layout>
+          <button type="button" data-testid="palette-origin-btn">
+            origin
+          </button>
+        </Layout>
+      )
+      const origin = lv.getByTestId('palette-origin-btn')
+      origin.focus()
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+      const pInput = await screen.findByTestId('command-palette-input')
+      fireEvent.change(pInput, { target: { value: '规则' } })
+      fireEvent.keyDown(pInput, { key: 'ArrowDown' })
+      fireEvent.keyDown(pInput, { key: 'Enter' })
+      await waitFor(() => expect(useAppStore.getState().page).toBe('rules'))
+      await waitFor(() => expect(screen.queryByTestId('command-palette-dialog')).not.toBeInTheDocument())
+      lv.unmount()
+    } finally {
+      useAppStore.setState({ settings: prevSettings, page: prevPage })
+    }
+  })
 })

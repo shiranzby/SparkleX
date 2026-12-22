@@ -1,9 +1,13 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 11:08:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.6.2`） ｜ 自主级别：`L3` ｜ 当前阶段：`R83–R84（v0.6.2）YAML 覆写预设与安全备份接入通过，Wave 8 收口，推进 Wave 9（v0.7.0→v0.8.0）` ｜ 基线：`169 Rust 单测 + 7 隔离集成 + 74 Vitest + 380 CDP`
+> 最后更新：`2026-12-22 11:13:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.7.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R85–R86（v0.7.0）工作区外观预设与 Ctrl+K 命令面板通过，继续推进 R87–R88（规则命中模拟器与 DNS 工作台）` ｜ 基线：`169 Rust 单测 + 7 隔离集成 + 75 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R84）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R86）
+
+- **第 85–86 轮（已通过 · P1 · `v0.7.0`）：工作区/外观命名预设 + 白名单 JSON 导入/导出 + `Ctrl+K` `CommandPalette`**
+  > 改动核心：新增 `src/utils/workspacePresets.ts`（3 项命名预设「经典纯净」「通透毛玻璃」「极简紧凑」，导出严格白名单外观/布局字段不含 `customCss`/路径/密钥，导入限 `<= 64 KiB` 并拒绝未知/敏感字段与非法色值/越界数值）；新增 Portal `src/components/CommandPalette.tsx` 并接入 `Layout.tsx` `Ctrl+K`/`Cmd+K`（IME 与弹窗打开守卫，覆盖 16 页导航、代理模式切换、内核启停、主题切换、复制代理环境变量，支持 `↑↓`/`Enter`/`Esc` 与焦点恢复）；`Settings.tsx` Tab 1 新增「工作区与外观预设」卡片与粘贴导入弹窗
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`pnpm typecheck` 0 错、`pnpm test` **75/75**（含 Round 55）、`pnpm build` 2.38s
 
 - **第 83–84 轮（已通过 · P1 · `v0.6.2`）：4 项 YAML 覆写快捷预设 + `backup_webdav.rs` 安全覆写备份/恢复接入**
   > 改动核心：`OverridesManagerPanel.tsx` 在新建/编辑 YAML 覆写弹窗新增 4 项一键预设（`AI 服务增强路由`、`内网直连追加`、`IPv6 开关`、`Fake-IP 跳过列表追加`，不自动保存、`busy` 时禁用）；`overrides.rs` 公开 `validate_override_yaml_text` 并新增 `cleanup_all_rendered` 与 `apply_override_list_in_memory`；`backup_webdav.rs` 扩展 `FullBackupBundle`（`#[serde(default)] overrides` / `override_files`，永不导出 `overrides/rendered/`），恢复前全量校验数量/安全 ID/名称/作用域/2 MiB 体积/YAML 锚点深度及内存合并预检，外部恢复（`force_disable_sysproxy=true`）强制禁用全部导入 JS 覆写并清理渲染缓存，内部回滚（`false`）忠实保留状态，旧版无覆写备份向后兼容清理索引与源文件
