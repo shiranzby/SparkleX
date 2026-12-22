@@ -60,7 +60,7 @@ function cleanupOldBinaries(installDir) {
   }
 }
 
-function swapInstalledBinary(newExePath, installedExe, installDir, baseName = 'SparkleX') {
+function swapInstalledBinary(newExePath, installedExe, installDir, baseName = 'SparkleX', cleanupOld = true) {
   const oldExe = path.join(installDir, `${baseName}.old-${Date.now()}.exe`)
   let movedAside = false
   if (existsSync(installedExe)) {
@@ -79,13 +79,14 @@ function swapInstalledBinary(newExePath, installedExe, installDir, baseName = 'S
     }
     throw err
   }
-  if (movedAside) {
+  if (movedAside && cleanupOld) {
     try {
       unlinkSync(oldExe)
     } catch {
       console.log(`[sync-desktop] Active instance locked ${installedExe}; kept old image at ${oldExe}`)
     }
   }
+  return movedAside ? oldExe : null
 }
 
 export function syncDesktopReleaseAndShortcut() {
@@ -137,8 +138,34 @@ export function syncDesktopReleaseAndShortcut() {
   runChecked('icacls', [newExePath, '/setintegritylevel', 'medium'], { stdio: 'pipe' })
   runChecked('icacls', [newServiceExePath, '/setintegritylevel', 'medium'], { stdio: 'pipe' })
 
-  swapInstalledBinary(newExePath, installedExe, installDir, productName)
-  swapInstalledBinary(newServiceExePath, installedServiceExe, installDir, 'sparklex-service')
+  const oldMainExe = swapInstalledBinary(newExePath, installedExe, installDir, productName, false)
+  try {
+    swapInstalledBinary(newServiceExePath, installedServiceExe, installDir, 'sparklex-service', true)
+  } catch (err) {
+    // Cross-binary rollback so UI and helper service never end up mismatched.
+    if (oldMainExe && existsSync(oldMainExe)) {
+      try {
+        const failedNewMain = path.join(installDir, `${productName}.failed-${Date.now()}.exe`)
+        if (existsSync(installedExe)) renameSync(installedExe, failedNewMain)
+        renameSync(oldMainExe, installedExe)
+        try {
+          unlinkSync(failedNewMain)
+        } catch {
+          // leave for cleanup on next run
+        }
+      } catch {
+        // Leave oldMainExe intact for manual recovery
+      }
+    }
+    throw err
+  }
+  if (oldMainExe) {
+    try {
+      unlinkSync(oldMainExe)
+    } catch {
+      console.log(`[sync-desktop] Active instance locked ${installedExe}; kept old image at ${oldMainExe}`)
+    }
+  }
   const serviceSha256 = sha256File(installedServiceExe)
 
   const sizeBytes = statSync(installedExe).size

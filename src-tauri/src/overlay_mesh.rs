@@ -719,21 +719,25 @@ impl OverlayMeshManager {
         (false, None)
     }
 
+    fn kill_and_wait_bounded(mut ch: Child, timeout: Duration) {
+        let _ = ch.kill();
+        let deadline = Instant::now() + timeout;
+        loop {
+            match ch.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(None) => break,
+            }
+        }
+    }
+
     pub fn stop(&self) {
         self.stop_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let taken = self.child.lock().ok().and_then(|mut g| g.take());
-        if let Some(mut ch) = taken {
-            let _ = ch.kill();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                match ch.try_wait() {
-                    Ok(Some(_)) | Err(_) => break,
-                    Ok(None) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Ok(None) => break,
-                }
-            }
+        if let Some(ch) = taken {
+            Self::kill_and_wait_bounded(ch, Duration::from_secs(5));
         }
         if let Ok(mut spec) = self.active_spec.lock() {
             *spec = None;
@@ -850,8 +854,7 @@ impl OverlayMeshManager {
             Err(_) => true,
         };
         if stale {
-            let _ = child.kill();
-            let _ = child.wait();
+            Self::kill_and_wait_bounded(child, Duration::from_secs(5));
         }
         Ok(())
     }

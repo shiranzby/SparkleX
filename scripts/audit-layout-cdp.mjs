@@ -643,11 +643,16 @@ async function main() {
         }
         const docOverflow = document.documentElement.scrollWidth - vw;
         if (docOverflow > 1.5) issues.push(\`doc horizontal overflow: +\${docOverflow.toFixed(1)}px\`);
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        (input || dlg || window).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         return issues;
       })()`)
       await sleep(100)
       await waitFrames(cdp, 2)
+      await postPassCheck('modal:command-palette-closed', mode, '1280x720', `(() => {
+        return document.querySelector('[data-testid="command-palette-dialog"]')
+          ? ['command-palette-dialog remained open after Escape']
+          : [];
+      })()`)
 
       // 2. OverridesManagerPanel modal + CodeEditor Ctrl+F
       await clickNavPage(cdp, 'profiles')
@@ -702,6 +707,11 @@ async function main() {
       })()`)
       await sleep(120)
       await waitFrames(cdp, 2)
+      await postPassCheck('modal:overrides-yaml-editor-closed', mode, '1280x720', `(() => {
+        return document.querySelector('[data-testid="override-name-input"]')
+          ? ['override modal remained open after close']
+          : [];
+      })()`)
 
       // 3. Profiles YAML editor modal (opened via 更多操作 portal menu)
       const openedProfileYaml = await cdp.evaluate(`(() => {
@@ -759,6 +769,11 @@ async function main() {
       })()`)
       await sleep(120)
       await waitFrames(cdp, 2)
+      await postPassCheck('modal:profile-yaml-editor-closed', mode, '1280x720', `(() => {
+        return document.querySelector('[data-testid="profile-yaml-editor"]')
+          ? ['profile yaml modal remained open after close']
+          : [];
+      })()`)
 
       // 4. Proxies tags modal
       await clickNavPage(cdp, 'proxies')
@@ -798,6 +813,11 @@ async function main() {
       })()`)
       await sleep(120)
       await waitFrames(cdp, 2)
+      await postPassCheck('modal:proxies-tags-closed', mode, '1280x720', `(() => {
+        return document.querySelector('[data-testid="proxies-tags-modal"]')
+          ? ['proxies-tags-modal remained open after close']
+          : [];
+      })()`)
 
       // 5. Logs invalid regex alert
       await clickNavPage(cdp, 'logs')
@@ -832,7 +852,7 @@ async function main() {
           }
           const r = err.getBoundingClientRect();
           if (r.width === 0 || r.height === 0) issues.push('logs-regex-error zero rect');
-          if (r.left < -1.5 || r.right > vw + 1.5 || r.bottom > vh + 1.5) {
+          if (r.left < -1.5 || r.top < -1.5 || r.right > vw + 1.5 || r.bottom > vh + 1.5) {
             issues.push(\`logs-regex-error clipped outside viewport: \${Math.round(r.left)},\${Math.round(r.top)},\${Math.round(r.right)},\${Math.round(r.bottom)}\`);
           }
         }
@@ -882,6 +902,7 @@ async function main() {
       await postPassCheck('window:floating-widget', mode, '340x76', `(() => {
         const issues = [];
         const vw = window.innerWidth;
+        const vh = window.innerHeight;
         const required = [
           'floating-widget',
           'floating-widget-mode',
@@ -899,12 +920,14 @@ async function main() {
           if (r.width === 0 || r.height === 0) {
             issues.push(\`\${id} zero rect\`);
           }
-          if (r.right > vw + 1.5) {
-            issues.push(\`\${id} clipped right: \${r.right.toFixed(1)} vs \${vw}\`);
+          if (r.left < -1.5 || r.top < -1.5 || r.right > vw + 1.5 || r.bottom > vh + 1.5) {
+            issues.push(\`\${id} clipped outside viewport: \${Math.round(r.left)},\${Math.round(r.top)},\${Math.round(r.right)},\${Math.round(r.bottom)} vs \${vw}x\${vh}\`);
           }
         }
-        const docOverflow = document.documentElement.scrollWidth - vw;
-        if (docOverflow > 1.5) issues.push(\`floating-widget doc overflow: +\${docOverflow.toFixed(1)}px\`);
+        const docOverflowX = document.documentElement.scrollWidth - vw;
+        if (docOverflowX > 1.5) issues.push(\`floating-widget doc X overflow: +\${docOverflowX.toFixed(1)}px\`);
+        const docOverflowY = document.documentElement.scrollHeight - vh;
+        if (docOverflowY > 1.5) issues.push(\`floating-widget doc Y overflow: +\${docOverflowY.toFixed(1)}px\`);
         return issues;
       })()`)
     }

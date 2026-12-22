@@ -1065,6 +1065,7 @@ impl AppRateLimiterManager {
             if let Some(stale) = relay_opt {
                 let _ = stale.shutdown_tx.send(true);
                 stale.task.abort();
+                break;
             }
         }
 

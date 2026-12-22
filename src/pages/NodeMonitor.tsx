@@ -792,8 +792,9 @@ export function NodeMonitorPage() {
             </div>
           )}
           <div className="space-y-1">
-            <div className="text-xs text-[var(--ink-2)]">VPS 名称</div>
+            <label htmlFor="monitor-vps-name-input" className="block text-xs text-[var(--ink-2)]">VPS 名称</label>
             <input
+              id="monitor-vps-name-input"
               type="text"
               value={vpsName}
               onChange={(e) => setVpsName(e.target.value)}
@@ -804,8 +805,9 @@ export function NodeMonitorPage() {
           </div>
           <div className="grid grid-cols-[1fr_110px] gap-2">
             <div className="space-y-1">
-              <div className="text-xs text-[var(--ink-2)]">公网主机 / IP</div>
+              <label htmlFor="monitor-vps-host-input" className="block text-xs text-[var(--ink-2)]">公网主机 / IP</label>
               <input
+                id="monitor-vps-host-input"
                 type="text"
                 value={vpsHost}
                 onChange={(e) => setVpsHost(e.target.value)}
@@ -815,8 +817,9 @@ export function NodeMonitorPage() {
               />
             </div>
             <div className="space-y-1">
-              <div className="text-xs text-[var(--ink-2)]">TCP 端口</div>
+              <label htmlFor="monitor-vps-port-input" className="block text-xs text-[var(--ink-2)]">TCP 端口</label>
               <input
+                id="monitor-vps-port-input"
                 type="number"
                 min={1}
                 max={65535}
@@ -886,8 +889,9 @@ export function NodeMonitorPage() {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="space-y-1">
-                <div className="text-[11px] text-[var(--ink-2)]">离线阈值 (≥2)</div>
+                <label htmlFor="monitor-fail-streak-input" className="block text-[11px] text-[var(--ink-2)]">离线阈值 (≥2)</label>
                 <input
+                  id="monitor-fail-streak-input"
                   type="text"
                   inputMode="numeric"
                   value={failStreakDraft}
@@ -901,8 +905,9 @@ export function NodeMonitorPage() {
                 />
               </div>
               <div className="space-y-1">
-                <div className="text-[11px] text-[var(--ink-2)]">评分领先 (≥5)</div>
+                <label htmlFor="monitor-score-margin-input" className="block text-[11px] text-[var(--ink-2)]">评分领先 (≥5)</label>
                 <input
+                  id="monitor-score-margin-input"
                   type="text"
                   inputMode="numeric"
                   value={scoreMarginDraft}
@@ -916,8 +921,9 @@ export function NodeMonitorPage() {
                 />
               </div>
               <div className="space-y-1">
-                <div className="text-[11px] text-[var(--ink-2)]">冷却秒 (≥30)</div>
+                <label htmlFor="monitor-cooldown-input" className="block text-[11px] text-[var(--ink-2)]">冷却秒 (≥30)</label>
                 <input
+                  id="monitor-cooldown-input"
                   type="text"
                   inputMode="numeric"
                   value={cooldownDraft}
@@ -932,8 +938,9 @@ export function NodeMonitorPage() {
               </div>
             </div>
             <div className="space-y-1">
-              <div className="text-xs text-[var(--ink-2)]">隔离带宽测速 URL（≤ 8 MiB / 6s）</div>
+              <label htmlFor="monitor-bw-url-input" className="block text-xs text-[var(--ink-2)]">隔离带宽测速 URL（≤ 8 MiB / 6s）</label>
               <input
+                id="monitor-bw-url-input"
                 type="url"
                 value={policyDraft.bandwidthTestUrl}
                 onChange={(e) =>

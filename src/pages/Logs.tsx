@@ -175,18 +175,27 @@ export function LogsPage() {
   const [exportedPath, setExportedPath] = useState<string | null>(null)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
-  const seenKeysRef = useRef<Set<string>>(new Set())
+  const seenKeysRef = useRef<{ core: Set<string>; app: Set<string> }>({
+    core: new Set(),
+    app: new Set()
+  })
   const seededTabsRef = useRef<{ core: boolean; app: boolean }>({ core: false, app: false })
+  const mountedRef = useRef(true)
   const inFlightRef = useRef(false)
   const pendingTabRef = useRef<LogSourceTab | null>(null)
   const prevScrollHeightRef = useRef(0)
   const prevNewestKeyRef = useRef('')
+  const prevViewSigRef = useRef('')
   const copiedTimerRef = useRef<number | null>(null)
   const docVisible = useDocumentVisible()
   const prevActiveRef = useRef(true)
 
-  useEffect(() => () => {
-    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+    }
   }, [])
 
   const loadLogs = useCallback(async (overrideTab?: LogSourceTab) => {
@@ -201,6 +210,7 @@ export function LogsPage() {
         api.getCoreLogs(),
         reqTab === 'app' ? api.getAppLogs() : Promise.resolve<string[] | null>(null)
       ])
+      if (!mountedRef.current) return
       setCachedLogsSnapshot(app !== null ? { coreLines: core, appLines: app } : { coreLines: core })
       setCoreLines(core)
       if (app !== null) setAppLines(app)
@@ -209,7 +219,7 @@ export function LogsPage() {
     } finally {
       inFlightRef.current = false
       const pending = pendingTabRef.current
-      if (pending) {
+      if (pending && mountedRef.current) {
         pendingTabRef.current = null
         void loadLogs(pending)
       }
@@ -242,24 +252,25 @@ export function LogsPage() {
   const parsedEntries = useMemo<ParsedLogEntry[]>(() => {
     const rawList = tab === 'core' ? coreLines : appLines
     const seedBaseline = !seededTabsRef.current[tab]
+    const tabSeen = seenKeysRef.current[tab]
     return rawList.map((line, i) =>
-      parseLogLine(line, i, tab, seenKeysRef.current, seedBaseline)
+      parseLogLine(line, i, tab, tabSeen, seedBaseline)
     )
   }, [tab, coreLines, appLines])
 
   useEffect(() => {
     if (parsedEntries.length > 0) {
       seededTabsRef.current[tab] = true
-      const rawList = tab === 'core' ? coreLines : appLines
-      if (seenKeysRef.current.size > 4000) {
-        seenKeysRef.current = new Set(rawList.slice(-1500))
+      const tabSeen = seenKeysRef.current[tab]
+      if (tabSeen.size > 4000) {
+        seenKeysRef.current[tab] = new Set(parsedEntries.slice(-1500).map((e) => e.raw))
       } else {
         for (const e of parsedEntries) {
-          seenKeysRef.current.add(e.raw)
+          tabSeen.add(e.raw)
         }
       }
     }
-  }, [parsedEntries, tab, coreLines, appLines])
+  }, [parsedEntries, tab])
 
   const levelCounts = useMemo(() => {
     const counts: Record<LogLevelFilter, number> = {
@@ -295,12 +306,20 @@ export function LogsPage() {
   }, [parsedEntries, query, levelFilter, regexMode, compiledRegex])
 
   const newestEntryKey = filteredNewestFirst[0]?.raw ?? ''
+  const viewSig = `${tab}|${query}|${levelFilter}|${regexMode}`
   useLayoutEffect(() => {
     const vp = viewportRef.current
     if (!vp) return
     const nextScrollHeight = vp.scrollHeight
     const prevScrollHeight = prevScrollHeightRef.current
     const prevNewestKey = prevNewestKeyRef.current
+    const sigChanged = prevViewSigRef.current !== viewSig
+    if (sigChanged) {
+      prevViewSigRef.current = viewSig
+      prevScrollHeightRef.current = nextScrollHeight
+      prevNewestKeyRef.current = newestEntryKey
+      return
+    }
     if (
       prevNewestKey &&
       newestEntryKey &&
@@ -314,7 +333,7 @@ export function LogsPage() {
     }
     prevScrollHeightRef.current = nextScrollHeight
     prevNewestKeyRef.current = newestEntryKey
-  }, [newestEntryKey, filteredNewestFirst.length, autoScrollLock, atTop])
+  }, [viewSig, newestEntryKey, filteredNewestFirst.length, autoScrollLock, atTop])
 
   const buildDiagnosticHeader = useCallback(() => {
     const lines = [
@@ -377,7 +396,7 @@ export function LogsPage() {
         setAppLines([])
         setCachedLogsSnapshot({ appLines: [] })
       }
-      seenKeysRef.current.clear()
+      seenKeysRef.current[tab].clear()
       prevScrollHeightRef.current = 0
       prevNewestKeyRef.current = ''
       notify('ok', '当前日志视图已清空')

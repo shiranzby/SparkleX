@@ -382,11 +382,13 @@ export function RulesPage() {
       const saved = await api.saveUserRules(submittedDraft)
       const savedJson = JSON.stringify(saved)
       prevUserRulesJsonRef.current = savedJson
+      if (JSON.stringify(draftLatestRef.current) === submittedJson) {
+        savedUserRulesDraft = null
+      }
       useAppStore.setState({ userRules: saved })
       if (mountedRef.current) {
         setDraftBaseJson(savedJson)
         if (JSON.stringify(draftLatestRef.current) === submittedJson) {
-          savedUserRulesDraft = null
           setDraft(saved)
         }
       }

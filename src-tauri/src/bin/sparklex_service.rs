@@ -357,6 +357,24 @@ mod scm {
                 let _ = fs::remove_file(&tmp_exe);
                 return Err(format!("原子替换服务二进制失败: {}", e));
             }
+        } else {
+            // Stop the running service before rotating the token so IPC never desyncs.
+            if let Ok(scm_stop) =
+                unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), windows::Win32::System::Services::SC_MANAGER_CONNECT) }
+            {
+                let nw = to_wide_nul(DEFAULT_SERVICE_NAME);
+                if let Ok(svc_stop) = unsafe { OpenServiceW(scm_stop, PCWSTR(nw.as_ptr()), SERVICE_ALL_ACCESS) } {
+                    let mut st = SERVICE_STATUS::default();
+                    let _ = unsafe { ControlService(svc_stop, SERVICE_CONTROL_STOP, &mut st) };
+                    let stopped = unsafe { wait_for_state(svc_stop, SERVICE_STOPPED, Duration::from_secs(8)) };
+                    let _ = unsafe { CloseServiceHandle(svc_stop) };
+                    if !stopped {
+                        let _ = unsafe { CloseServiceHandle(scm_stop) };
+                        return Err("等待旧系统服务停止超时，已放弃轮换令牌".to_string());
+                    }
+                }
+                let _ = unsafe { CloseServiceHandle(scm_stop) };
+            }
         }
         apply_admin_only_dacl(&dst_exe)?;
         // Always regenerate token on install to eliminate any pre-planted token file.
@@ -467,13 +485,30 @@ mod scm {
             }
         }
         let base = service_program_data_dir();
+        let strip_v = |p: &std::path::Path| -> String {
+            let s = p.to_string_lossy();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
+        let cur_cmp = std::env::current_exe()
+            .ok()
+            .map(|p| fs::canonicalize(&p).map(|c| strip_v(&c)).unwrap_or_else(|_| strip_v(&p)));
         for f in [SERVICE_TOKEN_FILE, "sparklex-service.exe"] {
             let p = base.join(f);
             if !has_reparse_point_in_ancestry(&p) {
                 if let Err(e) = fs::remove_file(&p) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        return Err(format!("清理 {} 失败: {}", p.display(), e));
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        continue;
                     }
+                    let target_cmp = fs::canonicalize(&p).map(|c| strip_v(&c)).unwrap_or_else(|_| strip_v(&p));
+                    let is_self = f == "sparklex-service.exe"
+                        && cur_cmp.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&target_cmp));
+                    if is_self && e.kind() == std::io::ErrorKind::PermissionDenied {
+                        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+                        let pw = to_wide_nul(&target_cmp);
+                        let _ = unsafe { MoveFileExW(PCWSTR(pw.as_ptr()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+                        continue;
+                    }
+                    return Err(format!("清理 {} 失败: {}", p.display(), e));
                 }
             }
         }

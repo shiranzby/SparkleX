@@ -358,15 +358,17 @@ export function ConnectionsPage() {
   }, [monitorMode, connections, sysSnap])
 
   const showDurationCol = visibleFields.has('duration')
+  const hasActiveConns = activeRawConnections.length > 0
   useEffect(() => {
-    if (paused || !docVisible || connTab !== 'active' || activeRawConnections.length === 0 || !showDurationCol) {
+    if (paused || !docVisible || connTab !== 'active' || !hasActiveConns || !showDurationCol) {
       return
     }
+    setNowMs(Date.now())
     const tickClock = setInterval(() => {
       setNowMs(Date.now())
     }, 1000)
     return () => clearInterval(tickClock)
-  }, [paused, docVisible, connTab, activeRawConnections.length, showDurationCol])
+  }, [paused, docVisible, connTab, hasActiveConns, showDurationCol])
 
   // Compute live per-connection upload/download rates and track newly closed connections
   useEffect(() => {

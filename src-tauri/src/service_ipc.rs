@@ -24,6 +24,7 @@ pub const SCM_PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)";
 pub const STANDALONE_PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)";
 
 static FIREWALL_LOCK: Mutex<()> = Mutex::new(());
+static MIHOMO_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -669,8 +670,8 @@ fn run_netsh_argv(args: &[&str]) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = crate::toolbox::decode_console_bytes(&out.stdout);
+        let stderr = crate::toolbox::decode_console_bytes(&out.stderr);
         let detail = format!("{} {}", stdout.trim(), stderr.trim());
         Err(format!("netsh 退出码 {:?}: {}", out.status.code(), detail.trim()))
     }
@@ -774,6 +775,10 @@ fn handle_envelope(
                     return ServiceResponse::err(e);
                 }
             }
+            let _lifecycle = match MIHOMO_LIFECYCLE_LOCK.lock() {
+                Ok(g) => g,
+                Err(_) => return ServiceResponse::err("服务生命周期锁不可用"),
+            };
             let prev_child = match child_state.lock() {
                 Ok(mut g) => g.take(),
                 Err(_) => return ServiceResponse::err("服务状态锁不可用"),
@@ -815,6 +820,10 @@ fn handle_envelope(
             }
         }
         ServiceRequest::StopMihomo => {
+            let _lifecycle = match MIHOMO_LIFECYCLE_LOCK.lock() {
+                Ok(g) => g,
+                Err(_) => return ServiceResponse::err("服务生命周期锁不可用"),
+            };
             let prev = child_state.lock().ok().and_then(|mut g| g.take());
             if let Some(ch) = prev {
                 kill_and_wait_bounded(ch, Duration::from_secs(5));
@@ -1075,6 +1084,7 @@ pub async fn run_named_pipe_server(
         }
     }
 
+    let _lifecycle = MIHOMO_LIFECYCLE_LOCK.lock();
     if let Ok(mut guard) = child_state.lock() {
         guard.stop();
     }

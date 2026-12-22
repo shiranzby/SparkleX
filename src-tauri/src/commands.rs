@@ -367,7 +367,6 @@ pub struct AppState {
     pub seen_hit_connections: Mutex<HashSet<String>>,
     pub pending_deep_link: Mutex<Option<String>>,
     pub active_wv2_dir: Mutex<Option<PathBuf>>,
-    pub download_client: reqwest::Client,
 }
 
 fn is_allowed_subscription_url(url: &url::Url, blocked_ports: &[u16]) -> Result<(), String> {
@@ -375,13 +374,17 @@ fn is_allowed_subscription_url(url: &url::Url, blocked_ports: &[u16]) -> Result<
         return Err("仅支持 http 或 https 订阅链接".to_string());
     }
     if let Some(host) = url.host_str() {
-        let low = host.trim_matches(['[', ']']).to_ascii_lowercase();
+        let low = host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let ec2_metadata_v6 = std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
         if let Ok(ip) = low.parse::<std::net::IpAddr>() {
             match ip {
                 std::net::IpAddr::V4(v4) => {
                     let o = v4.octets();
-                    if o[0] == 169 && o[1] == 254 {
-                        return Err("安全限制：禁止访问链路本地/元数据地址".to_string());
+                    if v4.is_unspecified() || (o[0] == 169 && o[1] == 254) {
+                        return Err("安全限制：禁止访问链路本地/未指定/元数据地址".to_string());
                     }
                     if v4.is_loopback() {
                         let port = url.port_or_known_default().unwrap_or(0);
@@ -391,15 +394,17 @@ fn is_allowed_subscription_url(url: &url::Url, blocked_ports: &[u16]) -> Result<
                     }
                 }
                 std::net::IpAddr::V6(v6) => {
-                    if v6.is_unicast_link_local()
-                        || low == "fd00:ec2::254"
-                        || v6.to_ipv4_mapped().is_some_and(|m| m.octets()[0] == 169 && m.octets()[1] == 254)
+                    let mapped = v6.to_ipv4_mapped();
+                    let compat_or_zero = v6.segments()[0] == 0;
+                    if v6.is_unspecified()
+                        || v6.is_unicast_link_local()
+                        || v6 == ec2_metadata_v6
+                        || mapped.is_some_and(|m| m.is_unspecified() || (m.octets()[0] == 169 && m.octets()[1] == 254))
+                        || (compat_or_zero && !v6.is_loopback())
                     {
-                        return Err("安全限制：禁止访问链路本地/元数据 IPv6 地址".to_string());
+                        return Err("安全限制：禁止访问链路本地/未指定/元数据 IPv6 地址".to_string());
                     }
-                    if v6.is_loopback()
-                        || v6.to_ipv4_mapped().is_some_and(|m| m.is_loopback())
-                    {
+                    if v6.is_loopback() || mapped.is_some_and(|m| m.is_loopback()) {
                         let port = url.port_or_known_default().unwrap_or(0);
                         if blocked_ports.contains(&port) {
                             return Err("安全限制：禁止订阅请求访问内部控制或 PAC 端口".to_string());
@@ -431,18 +436,6 @@ fn build_subscription_redirect_policy(blocked_ports: Vec<u16>) -> reqwest::redir
 
 impl AppState {
     pub fn for_dir(base: &Path) -> Self {
-        let download_client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(build_subscription_redirect_policy(vec![17897]))
-            .timeout(Duration::from_secs(20))
-            .user_agent("clash-verge/v2.0")
-            .build()
-            .unwrap_or_else(|_| {
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .build()
-                    .unwrap_or_else(|_| reqwest::Client::new())
-            });
         let _ = ensure_dirs(base);
 
         Self {
@@ -464,7 +457,6 @@ impl AppState {
             seen_hit_connections: Mutex::new(HashSet::new()),
             pending_deep_link: Mutex::new(None),
             active_wv2_dir: Mutex::new(None),
-            download_client,
         }
     }
 }
@@ -1313,15 +1305,13 @@ pub fn parse_web_page_url(raw: &str) -> Option<String> {
 }
 
 async fn fetch_subscription_yaml(
-    client: &reqwest::Client,
     raw_url: &str,
     proxy_port: Option<u16>,
+    blocked_ports: &[u16],
 ) -> Result<(String, SubscriptionMetaHeaders), String> {
     let trimmed = raw_url.trim();
     let parsed = url::Url::parse(trimmed).map_err(|e| format!("订阅地址格式无效: {}", e))?;
-    let base = app_data_dir();
-    let settings = load_settings(&base);
-    let blocked_ports = vec![settings.controller_port, settings.pac_port];
+    let blocked_ports = blocked_ports.to_vec();
     is_allowed_subscription_url(&parsed, &blocked_ports)?;
 
     let req_client = if let Some(port) = proxy_port {
@@ -1336,7 +1326,6 @@ async fn fetch_subscription_yaml(
             .build()
             .map_err(|e| format!("创建订阅拉取客户端失败: {}", e))?
     } else {
-        let _ = client;
         reqwest::Client::builder()
             .no_proxy()
             .redirect(build_subscription_redirect_policy(blocked_ports))
@@ -2550,7 +2539,8 @@ pub async fn import_profile_url_cmd(
     } else {
         None
     };
-    let (body, headers) = fetch_subscription_yaml(&state.download_client, &url, proxy_port).await?;
+    let blocked_ports = [settings.controller_port, settings.pac_port];
+    let (body, headers) = fetch_subscription_yaml(&url, proxy_port, &blocked_ports).await?;
     let store = import_profile_yaml_with_quota(
         &base,
         name,
@@ -2856,7 +2846,8 @@ pub async fn update_profile_by_id_in_dir(
     } else {
         None
     };
-    let (body, headers) = fetch_subscription_yaml(&state.download_client, &url, proxy_port).await?;
+    let blocked_ports = [settings.controller_port, settings.pac_port];
+    let (body, headers) = fetch_subscription_yaml(&url, proxy_port, &blocked_ports).await?;
     let res = save_profile_yaml_with_quota(
         base,
         clean_id,
@@ -2978,6 +2969,9 @@ pub async fn get_runtime_yaml_cmd() -> Result<String, String> {
     let base = app_data_dir();
     tokio::task::spawn_blocking(move || {
         let path = runtime_config_path(&base);
+        if crate::service_ipc::has_reparse_point_in_ancestry(&path) {
+            return Err("拒绝读取包含符号链接或重解析点的运行配置".to_string());
+        }
         read_regular_file_utf8_capped(
             &path,
             MAX_SUBSCRIPTION_BYTES,

@@ -42,6 +42,7 @@ export function FloatingWidget() {
   const [downBps, setDownBps] = useState(0)
   const [running, setRunning] = useState(false)
   const mountedRef = useRef(true)
+  const accentColorRef = useRef<string | undefined>(undefined)
   const pollingRef = useRef(false)
   const cyclingRef = useRef(false)
   const moveTimerRef = useRef<number | null>(null)
@@ -53,7 +54,9 @@ export function FloatingWidget() {
       const [s, tel] = await Promise.all([api.getSettings(), api.getLiveTelemetry()])
       if (!mountedRef.current) return
       setSettings(s)
-      applyWidgetTheme(normalizeAdvancedCustomization(s.advanced).accentColor)
+      const accent = normalizeAdvancedCustomization(s.advanced).accentColor
+      accentColorRef.current = accent
+      applyWidgetTheme(accent)
       setUpBps(tel.running ? tel.upBps : (tel.sysUpBps ?? 0))
       setDownBps(tel.running ? tel.downBps : (tel.sysDownBps ?? 0))
       setRunning(tel.running)
@@ -66,9 +69,9 @@ export function FloatingWidget() {
 
   useEffect(() => {
     mountedRef.current = true
-    applyWidgetTheme()
+    applyWidgetTheme(accentColorRef.current)
     const onStorage = (e: StorageEvent) => {
-      if (e.key === 'sparklex-theme') applyWidgetTheme()
+      if (e.key === 'sparklex-theme') applyWidgetTheme(accentColorRef.current)
     }
     window.addEventListener('storage', onStorage)
     return () => {

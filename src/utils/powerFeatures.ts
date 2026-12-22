@@ -98,11 +98,10 @@ function hasNestedQuantifierReDoS(pattern: string): boolean {
       const innerHadAlt: boolean = groupHasAlternation
       const prev = stack.pop() ?? { quant: false, alt: false }
       const next = pattern[i + 1]
-      const groupQuantified: boolean =
-        next === '+' || next === '*' || next === '?' || next === '{'
-      if ((innerHadQuant || innerHadAlt) && groupQuantified) return true
-      groupHasQuantifier = prev.quant || innerHadQuant || groupQuantified
-      groupHasAlternation = prev.alt
+      const groupRepeatingQuant: boolean = next === '+' || next === '*' || next === '{'
+      if ((innerHadQuant || innerHadAlt) && groupRepeatingQuant) return true
+      groupHasQuantifier = prev.quant || innerHadQuant || groupRepeatingQuant
+      groupHasAlternation = prev.alt || innerHadAlt
       continue
     }
     if (ch === '+' || ch === '*' || ch === '?') {

@@ -6838,10 +6838,13 @@ describe('SparkleX core UI & interactions', () => {
     const { LogsPage } = await import('../pages/Logs')
     const { ProxiesPage } = await import('../pages/Proxies')
 
-    // ReDoS guards reject overlapping alternation, optional nested quantifiers & multi-digit backrefs
+    // ReDoS guards reject overlapping alternation, wrapped alternation, optional nested quantifiers & multi-digit backrefs
     expect(safeCompileRegex('(a|aa)+').regex).toBeNull()
+    expect(safeCompileRegex('((a|aa))+').regex).toBeNull()
+    expect(safeCompileRegex('(?:(a|aa))+').regex).toBeNull()
     expect(safeCompileRegex('(a?)+').regex).toBeNull()
     expect(safeCompileRegex('(a)\\10+').regex).toBeNull()
+    expect(safeCompileRegex('(info|warn)?').regex).not.toBeNull()
     expect(safeCompileRegex('香港|HK').regex).not.toBeNull()
     expect(safeCompileRegex('info|warn', 128, 'ig').regex?.global).toBe(false)
 

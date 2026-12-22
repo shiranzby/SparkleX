@@ -431,6 +431,8 @@ export function ProfilesPage() {
       setImportOpen(true)
       return
     }
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       const { open } = await import('@tauri-apps/plugin-dialog')
@@ -446,6 +448,7 @@ export function ProfilesPage() {
     } catch (e) {
       notify('err', String(e))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -1429,8 +1432,9 @@ export function ProfilesPage() {
           />
 
           <div>
-            <label className="block text-xs text-[var(--muted)] mb-1">订阅名称（留空自动解析）</label>
+            <label htmlFor="profile-import-name" className="block text-xs text-[var(--muted)] mb-1">订阅名称（留空自动解析）</label>
             <input
+              id="profile-import-name"
               type="text"
               className="sx-input"
               placeholder="例如：主用新加坡订阅"
@@ -1442,8 +1446,9 @@ export function ProfilesPage() {
           {importMode === 'url' ? (
             <div className="space-y-3">
               <div>
-                <label className="block text-xs text-[var(--muted)] mb-1">订阅 URL</label>
+                <label htmlFor="profile-import-url" className="block text-xs text-[var(--muted)] mb-1">订阅 URL</label>
                 <input
+                  id="profile-import-url"
                   type="text"
                   className="sx-input"
                   placeholder="https://example.com/sub"
@@ -1462,8 +1467,9 @@ export function ProfilesPage() {
             </div>
           ) : (
             <div>
-              <label className="block text-xs text-[var(--muted)] mb-1">Clash YAML 内容</label>
+              <label htmlFor="profile-import-yaml" className="block text-xs text-[var(--muted)] mb-1">Clash YAML 内容</label>
               <textarea
+                id="profile-import-yaml"
                 rows={10}
                 className="sx-input font-mono text-xs"
                 placeholder={'proxies:\n  - name: "SG-VPS"\n    type: ss\n...'}
@@ -1506,8 +1512,9 @@ export function ProfilesPage() {
           className="space-y-3"
         >
           <div>
-            <label className="block text-xs text-[var(--muted)] mb-1">订阅名称</label>
+            <label htmlFor="profile-edit-name" className="block text-xs text-[var(--muted)] mb-1">订阅名称</label>
             <input
+              id="profile-edit-name"
               type="text"
               className="sx-input"
               value={editInfoName}
@@ -1515,8 +1522,9 @@ export function ProfilesPage() {
             />
           </div>
           <div>
-            <label className="block text-xs text-[var(--muted)] mb-1">订阅地址（可选）</label>
+            <label htmlFor="profile-edit-url" className="block text-xs text-[var(--muted)] mb-1">订阅地址（可选）</label>
             <input
+              id="profile-edit-url"
               type="text"
               className="sx-input font-mono text-xs"
               value={editInfoUrl}
@@ -1541,10 +1549,11 @@ export function ProfilesPage() {
             />
           </div>
           <div>
-            <label className="block text-xs text-[var(--muted)] mb-1">
+            <label htmlFor="profile-edit-interval" className="block text-xs text-[var(--muted)] mb-1">
               自动更新周期（小时，可选）
             </label>
             <input
+              id="profile-edit-interval"
               type="text"
               disabled={!editInfoAutoUpdate}
               className="sx-input font-mono text-xs disabled:opacity-50"

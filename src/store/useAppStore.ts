@@ -216,6 +216,7 @@ let profilesRefreshSeq = 0
 let coreRefreshSeq = 0
 let connectionsRefreshSeq = 0
 let rulesChainsRefreshSeq = 0
+let userRulesRefreshSeq = 0
 
 // Deduplicated concurrency-4 process icon extraction queue
 const MAX_ICON_CONCURRENCY = 4
@@ -655,6 +656,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
     refreshRulesAndChains: async () => {
       const seq = ++rulesChainsRefreshSeq
+      const uSeq = ++userRulesRefreshSeq
       const [chains, appRules, userRules] = await Promise.all([
         api.listChains(),
         api.listAppRules(),
@@ -664,15 +666,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       set((s) => ({
         chains,
         appRules,
-        userRules,
+        userRules: uSeq === userRulesRefreshSeq ? userRules : s.userRules,
         processIcons: seedIconsFromRules(s.processIcons, appRules)
       }))
     },
 
     refreshUserRules: async () => {
-      const seq = ++rulesChainsRefreshSeq
+      const seq = ++userRulesRefreshSeq
       const userRules = await api.listUserRules()
-      if (seq === rulesChainsRefreshSeq) {
+      if (seq === userRulesRefreshSeq) {
         set({ userRules })
       }
     },

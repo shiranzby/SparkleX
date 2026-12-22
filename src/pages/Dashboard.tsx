@@ -227,21 +227,15 @@ function RealtimeSparkline({
   const width = 440
   const height = 188
 
-  const { downVals, upVals, maxVal, downCurve, upCurve } = useMemo(() => {
+  const { downCurve, upCurve } = useMemo(() => {
     const d = points.map((p) => p.downBps)
     const u = points.map((p) => p.upBps)
     const m = Math.max(SPARKLINE_MIN_SCALE, ...d, ...u) * 1.15
     return {
-      downVals: d,
-      upVals: u,
-      maxVal: m,
       downCurve: buildCatmullRomPaths(d, width, height, m, 8, 4, pointCap),
       upCurve: buildCatmullRomPaths(u, width, height, m, 8, 4, pointCap)
     }
   }, [points, pointCap])
-  void downVals
-  void upVals
-  void maxVal
 
   return (
     <div data-testid="overview-live-chart" className="flex-1 min-h-[188px] flex flex-col rounded-xl border bg-[var(--surface-2)]/65 px-2.5 py-2 overflow-hidden">
