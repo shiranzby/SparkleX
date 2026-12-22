@@ -48,6 +48,9 @@ fn read_bounded_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> 
 }
 
 pub fn import_custom_wallpaper_in_dir(base: &Path, source_path: &Path) -> Result<String, String> {
+    if crate::service_ipc::has_reparse_point_in_ancestry(source_path) {
+        return Err("安全限制：拒绝导入包含符号链接或重解析点的壁纸文件".to_string());
+    }
     if !source_path.is_file() {
         return Err("所选壁纸文件不存在".to_string());
     }

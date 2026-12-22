@@ -1337,6 +1337,7 @@ async fn bidirectional_copy_with_accounting(
     tx_counter: Arc<AtomicU64>,
     rx_counter: Arc<AtomicU64>,
     initial_bytes: u64,
+    mut shutdown: watch::Receiver<bool>,
 ) {
     let (mut cr, mut cw) = client.split();
     let (mut ur, mut uw) = upstream.split();
@@ -1354,6 +1355,11 @@ async fn bidirectional_copy_with_accounting(
             break;
         }
         tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
             res = cr.read(&mut cbuf), if !client_eof => {
                 match res {
                     Ok(0) => {
@@ -1480,7 +1486,7 @@ async fn handle_socks5_client(
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await
                 .map_err(|e| e.to_string())?;
-            bidirectional_copy_with_accounting(client, upstream, lease, tx_counter, rx_counter, 0).await;
+            bidirectional_copy_with_accounting(client, upstream, lease, tx_counter, rx_counter, 0, shutdown).await;
             Ok(())
         }
         Err(err) => {
@@ -1527,6 +1533,7 @@ fn parse_host_port(raw: &str, default_port: u16) -> Option<(String, u16)> {
 async fn handle_http_client(
     mut client: TcpStream,
     scheduler: Arc<Mutex<MuxSchedulerState>>,
+    shutdown: watch::Receiver<bool>,
 ) -> Result<(), String> {
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 1024];
@@ -1609,6 +1616,7 @@ async fn handle_http_client(
                     tx_counter,
                     rx_counter,
                     initial_bytes,
+                    shutdown,
                 )
                 .await;
                 Ok(())
@@ -1689,6 +1697,7 @@ async fn handle_http_client(
                     tx_counter,
                     rx_counter,
                     initial_bytes,
+                    shutdown,
                 )
                 .await;
                 Ok(())
@@ -1722,7 +1731,7 @@ async fn handle_client_conn(
     if first[0] == 0x05 {
         let _ = handle_socks5_client(client, scheduler, shutdown).await;
     } else {
-        let _ = handle_http_client(client, scheduler).await;
+        let _ = handle_http_client(client, scheduler, shutdown).await;
     }
 }
 
@@ -1821,6 +1830,7 @@ struct MuxRuntimeInner {
 
 pub struct MultipathMuxManager {
     reconcile_lock: tokio::sync::Mutex<()>,
+    stop_gen: std::sync::atomic::AtomicU64,
     inner: Mutex<MuxRuntimeInner>,
 }
 
@@ -1829,6 +1839,7 @@ impl Default for MultipathMuxManager {
         let default_cfg = LinkAggregationConfig::default();
         Self {
             reconcile_lock: tokio::sync::Mutex::new(()),
+            stop_gen: std::sync::atomic::AtomicU64::new(0),
             inner: Mutex::new(MuxRuntimeInner {
                 running: false,
                 active_listen_port: None,
@@ -1910,6 +1921,7 @@ impl MultipathMuxManager {
             .map_err(|_| "链路聚合状态锁异常".to_string())
             .map(|inner| Arc::clone(&inner.scheduler))?;
 
+        let expected_gen = self.stop_gen.load(std::sync::atomic::Ordering::SeqCst);
         let server = match EphemeralMuxServer::bind(norm.listen_port, Arc::clone(&sched)).await {
             Ok(s) => s,
             Err(err) => {
@@ -1921,6 +1933,10 @@ impl MultipathMuxManager {
         };
 
         if let Ok(mut inner) = self.inner.lock() {
+            if self.stop_gen.load(std::sync::atomic::Ordering::SeqCst) != expected_gen {
+                server.stop();
+                return Ok(());
+            }
             if let Some(old_tx) = inner.shutdown_tx.take() {
                 let _ = old_tx.send(true);
             }
@@ -1937,11 +1953,14 @@ impl MultipathMuxManager {
             inner.shutdown_tx = shutdown_tx;
             inner.accept_handle = accept_handle;
             inner.last_error = None;
+        } else {
+            server.stop();
         }
         Ok(())
     }
 
     pub fn stop(&self) {
+        self.stop_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut inner) = self.inner.lock() {
             if let Some(tx) = inner.shutdown_tx.take() {
                 let _ = tx.send(true);

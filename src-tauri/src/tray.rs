@@ -541,11 +541,16 @@ pub fn refresh_tray(app: &AppHandle) {
                 let preferred_order = if !settings.advanced.proxy_group_order.is_empty() {
                     settings.advanced.proxy_group_order.clone()
                 } else {
-                    std::fs::read_to_string(crate::storage::runtime_config_path(&base_for_fetch))
-                        .ok()
-                        .as_deref()
-                        .map(extract_group_order_from_yaml)
-                        .unwrap_or_default()
+                    let rt_path = crate::storage::runtime_config_path(&base_for_fetch);
+                    tokio::task::spawn_blocking(move || {
+                        std::fs::read_to_string(rt_path)
+                            .ok()
+                            .as_deref()
+                            .map(extract_group_order_from_yaml)
+                            .unwrap_or_default()
+                    })
+                    .await
+                    .unwrap_or_default()
                 };
                 fetch_proxies(&http_client, &settings, &preferred_order)
                     .await

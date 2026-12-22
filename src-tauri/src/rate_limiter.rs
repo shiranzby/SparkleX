@@ -531,7 +531,14 @@ async fn handle_udp_associate(
                     let Ok(pkt) = parse_socks5_udp_datagram(&cbuf[..n]) else {
                         continue;
                     };
-                    if pkt.port == 0 {
+                    if pkt.port == 0
+                        || !crate::socks5_udp::check_proxy_udp_target_allowed(
+                            &pkt.addr,
+                            pkt.port,
+                            allow_loopback_for_test,
+                            &blocked_ports,
+                        )
+                    {
                         continue;
                     }
                     if client_peer.is_none() {
@@ -836,6 +843,7 @@ struct ActiveRelay {
 /// Manages per-rule loopback SOCKS5 relays sharing aggregate token buckets across concurrent connections.
 #[derive(Default)]
 pub struct AppRateLimiterManager {
+    stop_gen: std::sync::atomic::AtomicU64,
     relays: Mutex<HashMap<String, ActiveRelay>>,
 }
 
@@ -847,6 +855,7 @@ impl Drop for AppRateLimiterManager {
 
 impl AppRateLimiterManager {
     pub fn stop_all(&self) {
+        self.stop_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Ok(mut map) = self.relays.lock() {
             for (_, r) in map.drain() {
                 let _ = r.shutdown_tx.send(true);
@@ -885,6 +894,7 @@ impl AppRateLimiterManager {
         resolved_outbounds: &HashMap<String, String>,
         extra_excludes: &[u16],
     ) -> Result<HashMap<String, RateLimitPorts>, String> {
+        let expected_gen = self.stop_gen.load(std::sync::atomic::Ordering::SeqCst);
         let mut desired: HashMap<String, (String, u64, u64, String)> = HashMap::new();
         for r in rules {
             if !r.enabled || matches!(r.target, RouteTarget::Reject | RouteTarget::FollowRules) {
@@ -1039,16 +1049,22 @@ impl AppRateLimiterManager {
                 upload_limit_kbps: up_kbps,
                 download_limit_kbps: down_kbps,
             };
+            let mut relay_opt = Some(ActiveRelay {
+                spec_key,
+                ports,
+                shutdown_tx: shutdown_tx.clone(),
+                task,
+            });
             if let Ok(mut map) = self.relays.lock() {
-                map.insert(
-                    rule_id,
-                    ActiveRelay {
-                        spec_key,
-                        ports,
-                        shutdown_tx,
-                        task,
-                    },
-                );
+                if self.stop_gen.load(std::sync::atomic::Ordering::SeqCst) == expected_gen {
+                    if let Some(relay) = relay_opt.take() {
+                        map.insert(rule_id, relay);
+                    }
+                }
+            }
+            if let Some(stale) = relay_opt {
+                let _ = stale.shutdown_tx.send(true);
+                stale.task.abort();
             }
         }
 

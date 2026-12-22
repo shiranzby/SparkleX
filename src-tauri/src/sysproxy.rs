@@ -156,8 +156,23 @@ fn save_lease(base: &Path, lease: &SystemProxyLease) -> Result<(), String> {
 fn remove_lease(base: &Path) {
     let p = lease_path(base);
     if p.is_file() {
-        let _ = fs::remove_file(p);
+        if let Err(e) = fs::remove_file(&p) {
+            eprintln!("[SparkleX][sysproxy] 移除系统代理租约文件失败 {}: {}", p.display(), e);
+        }
     }
+}
+
+pub fn clear_lease_locked(base: &Path) {
+    if let Ok(_guard) = SYSPROXY_LOCK.lock() {
+        remove_lease(base);
+    }
+}
+
+pub fn with_sysproxy_lock<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    let _guard = SYSPROXY_LOCK
+        .lock()
+        .map_err(|_| "系统代理锁不可用".to_string())?;
+    Ok(f())
 }
 
 fn live_points_to_port(live: &RegistryProxyState, port: u16) -> bool {
@@ -253,7 +268,9 @@ pub fn reconcile_system_proxy_target_with_ops(
             if let Err(err) = ops.write(&desired_reg) {
                 match prev_lease {
                     Some(prev) => {
-                        let _ = save_lease(base, prev);
+                        if let Err(re) = save_lease(base, prev) {
+                            eprintln!("[SparkleX][sysproxy] 回滚系统代理租约失败: {}", re);
+                        }
                     }
                     None => remove_lease(base),
                 }

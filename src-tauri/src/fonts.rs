@@ -280,13 +280,27 @@ pub fn import_custom_font_file(
     source_path: &Path,
     family_hint: Option<&str>,
 ) -> Result<CustomFontMeta, String> {
-    let meta = fs::metadata(source_path)
+    use std::io::Read;
+    if crate::service_ipc::has_reparse_point_in_ancestry(source_path) {
+        return Err("安全限制：拒绝导入包含符号链接或重解析点的字体文件".to_string());
+    }
+    let meta = fs::symlink_metadata(source_path)
         .map_err(|e| format!("无法读取字体文件 {}: {}", source_path.display(), e))?;
+    if !meta.file_type().is_file() {
+        return Err("所选字体路径不是常规文件".to_string());
+    }
     if meta.len() > MAX_FONT_BYTES {
         return Err(format!("字体文件过大（上限 32MB，当前 {} 字节）", meta.len()));
     }
-    let bytes = fs::read(source_path)
+    let file = fs::File::open(source_path)
+        .map_err(|e| format!("打开字体文件失败 {}: {}", source_path.display(), e))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FONT_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("读取字体文件失败 {}: {}", source_path.display(), e))?;
+    if bytes.len() as u64 > MAX_FONT_BYTES {
+        return Err("字体文件过大（上限 32MB）".to_string());
+    }
     let ext = source_path
         .extension()
         .and_then(|e| e.to_str())

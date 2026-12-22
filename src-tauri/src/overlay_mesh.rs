@@ -183,8 +183,9 @@ pub fn parse_strict_cidr(raw: &str) -> Result<(IpAddr, u8, String), String> {
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || v6.is_unicast_link_local()
+                || v6.segments()[0] == 0
             {
-                return Err(format!("不允许将回环/未指定/组播/链路本地 IPv6 段加入组网分流: {}", trimmed));
+                return Err(format!("不允许将回环/未指定/兼容/组播/链路本地 IPv6 段加入组网分流: {}", trimmed));
             }
             Ok((IpAddr::V6(v6), prefix, format!("{}/{}", v6, prefix)))
         }
@@ -613,8 +614,10 @@ fn read_tailscale_peers(tailscale_bin: &Path) -> Vec<OverlayPeerItem> {
     let stdout_pipe = child.stdout.take();
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(r) = stdout_pipe {
-            let _ = r.take(1024 * 1024).read_to_end(&mut buf);
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.by_ref().take(1024 * 1024).read_to_end(&mut buf);
+            let mut sink = [0u8; 4096];
+            while r.read(&mut sink).unwrap_or(0) > 0 {}
         }
         buf
     });
@@ -677,6 +680,7 @@ fn read_tailscale_peers(tailscale_bin: &Path) -> Vec<OverlayPeerItem> {
 
 pub struct OverlayMeshManager {
     lifecycle_lock: tokio::sync::Mutex<()>,
+    stop_gen: std::sync::atomic::AtomicU64,
     child: Mutex<Option<Child>>,
     active_spec: Mutex<Option<(PathBuf, Vec<String>)>>,
     last_error: Mutex<Option<String>>,
@@ -686,6 +690,7 @@ impl Default for OverlayMeshManager {
     fn default() -> Self {
         Self {
             lifecycle_lock: tokio::sync::Mutex::new(()),
+            stop_gen: std::sync::atomic::AtomicU64::new(0),
             child: Mutex::new(None),
             active_spec: Mutex::new(None),
             last_error: Mutex::new(None),
@@ -715,10 +720,19 @@ impl OverlayMeshManager {
     }
 
     pub fn stop(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut ch) = guard.take() {
-                let _ = ch.kill();
-                let _ = ch.wait();
+        self.stop_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let taken = self.child.lock().ok().and_then(|mut g| g.take());
+        if let Some(mut ch) = taken {
+            let _ = ch.kill();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match ch.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Ok(None) => break,
+                }
             }
         }
         if let Ok(mut spec) = self.active_spec.lock() {
@@ -751,6 +765,13 @@ impl OverlayMeshManager {
             }
             return Err(msg);
         };
+        if crate::service_ipc::has_reparse_point_in_ancestry(&bin) {
+            let msg = format!("拒绝启动包含符号链接或重解析点的组网程序: {}", bin.display());
+            if let Ok(mut e) = self.last_error.lock() {
+                *e = Some(msg.clone());
+            }
+            return Err(msg);
+        }
 
         let (args, _preview) = build_easytier_cli_args(cfg).map_err(|msg| {
             if let Ok(mut e) = self.last_error.lock() {
@@ -774,6 +795,7 @@ impl OverlayMeshManager {
         }
 
         self.stop();
+        let expected_gen = self.stop_gen.load(std::sync::atomic::Ordering::SeqCst);
 
         let mut cmd = Command::new(&bin);
         cmd.args(&args)
@@ -808,14 +830,28 @@ impl OverlayMeshManager {
             }
             return Err(msg);
         }
-        if let Ok(mut guard) = self.child.lock() {
-            *guard = Some(child);
-        }
-        if let Ok(mut spec) = self.active_spec.lock() {
-            *spec = Some((bin, args));
-        }
-        if let Ok(mut err) = self.last_error.lock() {
-            *err = None;
+        let stale = match self.child.lock() {
+            Ok(mut guard) => {
+                if self.stop_gen.load(std::sync::atomic::Ordering::SeqCst) != expected_gen {
+                    true
+                } else {
+                    *guard = Some(child);
+                    return {
+                        if let Ok(mut spec) = self.active_spec.lock() {
+                            *spec = Some((bin, args));
+                        }
+                        if let Ok(mut err) = self.last_error.lock() {
+                            *err = None;
+                        }
+                        Ok(())
+                    };
+                }
+            }
+            Err(_) => true,
+        };
+        if stale {
+            let _ = child.kill();
+            let _ = child.wait();
         }
         Ok(())
     }

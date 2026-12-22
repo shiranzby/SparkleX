@@ -1095,19 +1095,23 @@ pub fn execute_safe_repair(base: &Path, action_id: &str) -> Result<RepairSnapsho
             Ok(snap)
         }
         "clear_orphan_sysproxy" => {
-            #[cfg(target_os = "windows")]
-            {
-                use winreg::enums::HKEY_CURRENT_USER;
-                use winreg::RegKey;
-                let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-                let (key, _) = hkcu
-                    .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
-                    .map_err(|e| format!("打开系统代理注册表失败: {}", e))?;
-                key.set_value("ProxyEnable", &0u32)
-                    .map_err(|e| format!("重置 ProxyEnable 失败: {}", e))?;
-                delete_reg_value_if_exists(&key, "AutoConfigURL", "Internet Settings")?;
-                notify_wininet_settings_changed();
-            }
+            crate::sysproxy::with_sysproxy_lock(|| {
+                #[cfg(target_os = "windows")]
+                {
+                    use winreg::enums::HKEY_CURRENT_USER;
+                    use winreg::RegKey;
+                    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+                    let (key, _) = hkcu
+                        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+                        .map_err(|e| format!("打开系统代理注册表失败: {}", e))?;
+                    key.set_value("ProxyEnable", &0u32)
+                        .map_err(|e| format!("重置 ProxyEnable 失败: {}", e))?;
+                    delete_reg_value_if_exists(&key, "AutoConfigURL", "Internet Settings")?;
+                    notify_wininet_settings_changed();
+                }
+                let _ = std::fs::remove_file(base.join("system-proxy-lease.json"));
+                Ok::<(), String>(())
+            })??;
             Ok(snap)
         }
         "clean_dev_proxy_env" => {
