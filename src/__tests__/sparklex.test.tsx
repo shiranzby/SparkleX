@@ -6690,11 +6690,17 @@ describe('SparkleX core UI & interactions', () => {
       expect(await sv.findByTestId('settings-custom-css-editor')).toBeInTheDocument()
       sv.unmount()
 
-      // 3. ProfilesPage Override modal mounts CodeEditor with override-content-editor testId
+      // 3. ProfilesPage Override modal mounts CodeEditor with override-content-editor testId & 4 YAML presets
       const pv = render(<ProfilesPage />)
       fireEvent.click(await pv.findByTestId('overrides-new-yaml-btn'))
-      expect(await screen.findByTestId('override-content-editor')).toBeInTheDocument()
+      const ovEditor = (await screen.findByTestId('override-content-editor')) as HTMLTextAreaElement
       expect(screen.getByTestId('override-content-editor-wrapper')).toBeInTheDocument()
+      expect(screen.getByTestId('override-yaml-presets')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('override-preset-ai-routing'))
+      expect(ovEditor.value).toContain('openai.com')
+      expect((screen.getByTestId('override-name-input') as HTMLInputElement).value).toBe('AI 服务增强路由')
+      fireEvent.click(screen.getByTestId('override-preset-fake-ip-skip'))
+      expect(ovEditor.value).toContain('fake-ip-filter+')
       pv.unmount()
     } finally {
       useAppStore.setState({ settings: prevSettings, profiles: prevProfiles })

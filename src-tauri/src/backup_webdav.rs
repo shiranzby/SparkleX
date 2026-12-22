@@ -58,6 +58,10 @@ pub struct FullBackupBundle {
     pub link_aggregation: Option<LinkAggregationConfig>,
     #[serde(default)]
     pub overlay_mesh: Option<OverlayMeshConfig>,
+    #[serde(default)]
+    pub overrides: Option<crate::overrides::OverrideStore>,
+    #[serde(default)]
+    pub override_files: HashMap<String, String>,
 }
 
 fn load_proxy_pool_if_exists(base: &Path) -> Option<ProxyPoolConfig> {
@@ -120,6 +124,19 @@ pub fn build_backup_bundle(base: &Path, include_webdav_password: bool) -> Result
     let node_monitor = load_node_monitor_if_exists(base);
     let link_aggregation = load_link_aggregation_if_exists(base);
     let mut overlay_mesh = load_overlay_mesh_if_exists(base);
+    let overrides = if crate::overrides::overrides_index_path(base).is_file() {
+        Some(crate::overrides::load_overrides_store(base))
+    } else {
+        None
+    };
+    let mut override_files = HashMap::new();
+    if let Some(ref ov_store) = overrides {
+        for item in &ov_store.items {
+            if let Ok(content) = crate::overrides::read_override_content(base, &item.id) {
+                override_files.insert(item.id.clone(), content);
+            }
+        }
+    }
     if !include_webdav_password {
         if let Some(ref mut pool) = proxy_pool {
             pool.auth_pass.clear();
@@ -142,6 +159,8 @@ pub fn build_backup_bundle(base: &Path, include_webdav_password: bool) -> Result
         node_monitor,
         link_aggregation,
         overlay_mesh,
+        overrides,
+        override_files,
     };
     let json = serde_json::to_string_pretty(&bundle)
         .map_err(|e| format!("生成备份 JSON 失败: {}", e))?;
@@ -347,13 +366,85 @@ pub fn restore_backup_bundle_with_policy(
             &[],
         )?;
     }
-    if active_yaml.is_some()
+    // Validate imported overrides & files completely before mutating disk.
+    for (oid, content) in &bundle.override_files {
+        validate_safe_id(oid)?;
+        if content.len() > crate::overrides::MAX_OVERRIDE_SOURCE_BYTES {
+            return Err(format!("备份中的配置覆写 {} 超过 2 MiB 上限", oid));
+        }
+    }
+    let mut normalized_override_files: HashMap<String, String> = HashMap::new();
+    if let Some(ref mut ov_store) = bundle.overrides {
+        if ov_store.items.len() > crate::overrides::MAX_OVERRIDES_COUNT {
+            return Err(format!(
+                "备份中的配置覆写数量超过 {} 条上限",
+                crate::overrides::MAX_OVERRIDES_COUNT
+            ));
+        }
+        let mut seen_ids = std::collections::HashSet::new();
+        for item in &mut ov_store.items {
+            item.id = validate_safe_id(&item.id)?.to_string();
+            if !seen_ids.insert(item.id.clone()) {
+                return Err(format!("备份中存在重复的配置覆写 ID: {}", item.id));
+            }
+            let clean_name = item.name.trim().to_string();
+            let char_count = clean_name.chars().count();
+            if char_count == 0 || char_count > 80 {
+                return Err(format!("备份中的配置覆写「{}」名称长度非法", item.id));
+            }
+            item.name = clean_name;
+            if item.scope == crate::overrides::OverrideScope::Profile {
+                let pid = item
+                    .profile_id
+                    .as_deref()
+                    .ok_or_else(|| format!("备份中的单订阅覆写「{}」缺少 profileId", item.name))?;
+                item.profile_id = Some(validate_safe_id(pid)?.to_string());
+            } else {
+                item.profile_id = None;
+            }
+            if force_disable_sysproxy && item.kind == crate::overrides::OverrideKind::Js {
+                // External imports must never auto-enable untrusted JS overrides.
+                item.enabled = false;
+                item.last_error = None;
+            }
+            let content = bundle
+                .override_files
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_default();
+            if item.kind == crate::overrides::OverrideKind::Yaml && !content.trim().is_empty() {
+                crate::overrides::validate_override_yaml_text(
+                    &content,
+                    crate::overrides::MAX_OVERRIDE_SOURCE_BYTES,
+                )
+                .map_err(|e| format!("备份中的 YAML 覆写「{}」无效: {}", item.name, e))?;
+            }
+            normalized_override_files.insert(item.id.clone(), content);
+        }
+        ov_store.items.sort_by_key(|i| i.order);
+    }
+    let effective_active_yaml = if let Some(ref ov_store) = bundle.overrides {
+        let merged = crate::overrides::apply_override_list_in_memory(
+            &ov_store.items,
+            &normalized_override_files,
+            bundle.profiles.active_id.as_deref(),
+            active_yaml.unwrap_or(""),
+        )?;
+        if merged.trim().is_empty() {
+            None
+        } else {
+            Some(merged)
+        }
+    } else {
+        active_yaml.map(str::to_string)
+    };
+    if effective_active_yaml.is_some()
         || bundle.link_aggregation.is_some()
         || bundle.overlay_mesh.is_some()
         || bundle.proxy_pool.is_some()
     {
         crate::yaml_engine::build_runtime_yaml_with_extensions(
-            active_yaml,
+            effective_active_yaml.as_deref(),
             &bundle.settings,
             &bundle.chains,
             &bundle.app_rules,
@@ -425,6 +516,66 @@ pub fn restore_backup_bundle_with_policy(
         let ov_path = base.join(OVERLAY_MESH_FILE);
         if ov_path.is_file() {
             let _ = fs::remove_file(&ov_path);
+        }
+    }
+    if let Some(ref ov_store) = bundle.overrides {
+        if force_disable_sysproxy {
+            crate::overrides::cleanup_all_rendered(base);
+        }
+        let mut keep_files = std::collections::HashSet::new();
+        for item in &ov_store.items {
+            let content = normalized_override_files
+                .get(&item.id)
+                .map(String::as_str)
+                .unwrap_or("");
+            let src_path = crate::overrides::safe_override_source_path(base, &item.id, item.kind)?;
+            atomic_write_str(&src_path, content)?;
+            if let Some(name) = src_path.file_name().and_then(|s| s.to_str()) {
+                keep_files.insert(name.to_string());
+            }
+        }
+        let ov_dir = base.join(crate::overrides::OVERRIDES_DIR);
+        if !crate::service_ipc::has_reparse_point_in_ancestry(&ov_dir) {
+            if let Ok(entries) = fs::read_dir(&ov_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let ext = p.extension().and_then(|s| s.to_str());
+                        if matches!(ext, Some("yaml") | Some("js")) {
+                            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                                if !keep_files.contains(name)
+                                    && !crate::service_ipc::has_reparse_point_in_ancestry(&p)
+                                {
+                                    let _ = fs::remove_file(&p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        crate::overrides::save_overrides_store(base, ov_store)?;
+    } else {
+        if force_disable_sysproxy {
+            crate::overrides::cleanup_all_rendered(base);
+        }
+        let ov_dir = base.join(crate::overrides::OVERRIDES_DIR);
+        if !crate::service_ipc::has_reparse_point_in_ancestry(&ov_dir) {
+            if let Ok(entries) = fs::read_dir(&ov_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file()
+                        && matches!(p.extension().and_then(|s| s.to_str()), Some("yaml") | Some("js"))
+                        && !crate::service_ipc::has_reparse_point_in_ancestry(&p)
+                    {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
+            }
+        }
+        let idx_path = crate::overrides::overrides_index_path(base);
+        if idx_path.is_file() && !crate::service_ipc::has_reparse_point_in_ancestry(&idx_path) {
+            let _ = fs::remove_file(&idx_path);
         }
     }
     save_settings(base, &bundle.settings)?;
@@ -976,6 +1127,90 @@ mod tests {
         assert_eq!(rolled.easytier_binary_path, r"C:\LocalSafe\easytier-core.exe");
         assert_eq!(rolled.easytier_network_secret, "overlay-top-secret");
         assert!(rolled.managed_easytier_enabled);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_roundtrips_overrides_disables_external_js_and_rejects_bad_override_yaml() {
+        use crate::overrides::{
+            load_overrides_store, read_override_content, save_override,
+            save_override_rendered_yaml, OverrideItem, OverrideKind, OverrideScope,
+        };
+        let dir = std::env::temp_dir().join(format!("sparklex-bak-ovr-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let s = AppSettings::default();
+        save_settings(&dir, &s).unwrap();
+
+        save_override(
+            &dir,
+            OverrideItem {
+                id: "ov-yaml".into(),
+                name: "内网直连".into(),
+                kind: OverrideKind::Yaml,
+                scope: OverrideScope::Global,
+                profile_id: None,
+                enabled: true,
+                order: 1,
+                updated_at: String::new(),
+                last_error: None,
+            },
+            "+rules:\n  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve\n",
+        )
+        .unwrap();
+        save_override(
+            &dir,
+            OverrideItem {
+                id: "ov-js".into(),
+                name: "JS 覆写".into(),
+                kind: OverrideKind::Js,
+                scope: OverrideScope::Global,
+                profile_id: None,
+                enabled: true,
+                order: 2,
+                updated_at: String::new(),
+                last_error: None,
+            },
+            "function main(c) { return c; }",
+        )
+        .unwrap();
+        save_override_rendered_yaml(&dir, "ov-js", "p1", "log-level: debug\n").unwrap();
+
+        let exported = build_backup_bundle(&dir, false).unwrap();
+        assert!(!exported.contains("log-level: debug")); // rendered cache must never be exported
+
+        // External restore disables JS override and clears rendered cache
+        restore_backup_bundle(&dir, &exported).unwrap();
+        let st = load_overrides_store(&dir);
+        assert_eq!(st.items.len(), 2);
+        assert!(st.items.iter().find(|i| i.id == "ov-yaml").unwrap().enabled);
+        assert!(!st.items.iter().find(|i| i.id == "ov-js").unwrap().enabled);
+        assert!(read_override_content(&dir, "ov-yaml").unwrap().contains("192.168.0.0/16"));
+        assert!(!dir.join("overrides").join("rendered").join("ov-js--p1.yaml").exists());
+
+        // Reject anchor bomb or traversal ID before mutating settings on disk
+        let mut bad_anchor: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        bad_anchor["settings"]["brandName"] = serde_json::json!("BAD-OVR");
+        bad_anchor["overrideFiles"]["ov-yaml"] = serde_json::json!("a: &x [1,2]\nb: [*x,*x]\n");
+        assert!(restore_backup_bundle(&dir, &bad_anchor.to_string()).is_err());
+        assert_ne!(load_settings(&dir).brand_name, "BAD-OVR");
+
+        let mut bad_id: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        bad_id["overrideFiles"]["../evil"] = serde_json::json!("x: 1\n");
+        assert!(restore_backup_bundle(&dir, &bad_id.to_string()).is_err());
+
+        // Legacy backup without overrides clears overrides index and source files
+        let mut legacy: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("overrides");
+        obj.remove("overrideFiles");
+        restore_backup_bundle(&dir, &legacy.to_string()).unwrap();
+        assert!(!crate::overrides::overrides_index_path(&dir).exists());
+
+        // Internal rollback (force_disable_sysproxy = false) preserves JS enabled state
+        restore_backup_bundle_with_policy(&dir, &exported, false).unwrap();
+        let rolled = load_overrides_store(&dir);
+        assert!(rolled.items.iter().find(|i| i.id == "ov-js").unwrap().enabled);
 
         let _ = fs::remove_dir_all(&dir);
     }

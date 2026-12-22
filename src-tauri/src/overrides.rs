@@ -1,7 +1,7 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -241,7 +241,7 @@ fn ensure_max_depth_and_nodes(val: &Value, depth: usize, nodes: &mut usize) -> R
     Ok(())
 }
 
-fn validate_override_yaml_text(content: &str, max_bytes: usize) -> Result<Value, String> {
+pub fn validate_override_yaml_text(content: &str, max_bytes: usize) -> Result<Value, String> {
     if content.len() > max_bytes {
         return Err(format!("YAML 覆写体积超过 {} 字节上限", max_bytes));
     }
@@ -344,6 +344,81 @@ pub fn merge_yaml_values(base: &mut Value, patch: Value, depth: usize) -> Result
         }
     }
     Ok(())
+}
+
+pub fn cleanup_all_rendered(base: &Path) {
+    let rendered_dir = base.join(OVERRIDES_DIR).join(OVERRIDES_RENDERED_DIR);
+    if has_reparse_point_in_ancestry(&rendered_dir) {
+        return;
+    }
+    if let Ok(rd) = fs::read_dir(&rendered_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("yaml")
+                && !has_reparse_point_in_ancestry(&p)
+            {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
+
+/// Pre-validates and merges enabled YAML overrides purely in memory (used by backup restore
+/// before mutating any file on disk).
+pub fn apply_override_list_in_memory(
+    items: &[OverrideItem],
+    files: &HashMap<String, String>,
+    active_profile_id: Option<&str>,
+    raw_yaml: &str,
+) -> Result<String, String> {
+    let mut matching: Vec<&OverrideItem> = items
+        .iter()
+        .filter(|i| {
+            i.enabled
+                && i.kind == OverrideKind::Yaml
+                && match i.scope {
+                    OverrideScope::Global => true,
+                    OverrideScope::Profile => {
+                        active_profile_id.is_some()
+                            && i.profile_id.as_deref() == active_profile_id
+                    }
+                }
+        })
+        .collect();
+    if matching.is_empty() {
+        return Ok(raw_yaml.to_string());
+    }
+    matching.sort_by_key(|i| i.order);
+
+    let mut doc: Value = if raw_yaml.trim().is_empty() {
+        Value::Mapping(Mapping::new())
+    } else {
+        serde_yaml::from_str(raw_yaml)
+            .map_err(|e| format!("基础订阅 YAML 解析失败: {}", e))?
+    };
+    if !matches!(doc, Value::Mapping(_)) {
+        doc = Value::Mapping(Mapping::new());
+    }
+
+    for item in matching {
+        let Some(raw_patch) = files.get(&item.id) else {
+            continue;
+        };
+        if raw_patch.trim().is_empty() {
+            continue;
+        }
+        let patch = validate_override_yaml_text(raw_patch, MAX_OVERRIDE_SOURCE_BYTES)
+            .map_err(|e| format!("备份中的 YAML 覆写「{}」无效: {}", item.name, e))?;
+        merge_yaml_values(&mut doc, patch, 0)
+            .map_err(|e| format!("合并备份中的 YAML 覆写「{}」失败: {}", item.name, e))?;
+    }
+
+    let out = serde_yaml::to_string(&doc)
+        .map_err(|e| format!("序列化覆写后 YAML 失败: {}", e))?;
+    if out.len() > MAX_OVERRIDE_RENDERED_BYTES * 4 {
+        return Err("覆写后配置体积超过安全上限".to_string());
+    }
+    Ok(out)
 }
 
 pub fn cleanup_rendered_for_override(base: &Path, override_id: &str) {

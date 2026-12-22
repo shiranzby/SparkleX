@@ -33,6 +33,54 @@ export const DEFAULT_JS_SNIPPET = `function main(config) {
 }
 `
 
+export const YAML_OVERRIDE_PRESETS: ReadonlyArray<{
+  id: string
+  label: string
+  content: string
+}> = [
+  {
+    id: 'ai-routing',
+    label: 'AI 服务增强路由',
+    content: `+rules:
+  - DOMAIN-SUFFIX,openai.com,PROXY
+  - DOMAIN-SUFFIX,chatgpt.com,PROXY
+  - DOMAIN-SUFFIX,anthropic.com,PROXY
+  - DOMAIN-SUFFIX,claude.ai,PROXY
+  - DOMAIN-SUFFIX,generativelanguage.googleapis.com,PROXY
+  - DOMAIN-SUFFIX,gemini.google.com,PROXY
+`
+  },
+  {
+    id: 'lan-direct',
+    label: '内网直连追加',
+    content: `+rules:
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+`
+  },
+  {
+    id: 'ipv6-off',
+    label: 'IPv6 开关',
+    content: `ipv6: false
+dns:
+  ipv6: false
+`
+  },
+  {
+    id: 'fake-ip-skip',
+    label: 'Fake-IP 跳过列表追加',
+    content: `dns:
+  fake-ip-filter+:
+    - '*.lan'
+    - '*.local'
+    - '+.msftconnecttest.com'
+    - '+.msftncsi.com'
+`
+  }
+]
+
 function makeSafeOverrideId(): string {
   const rand = Math.random().toString(36).slice(2, 8)
   return `ov-${Date.now().toString(36)}-${rand}`
@@ -622,9 +670,31 @@ export function OverridesManagerPanel({
           )}
 
           <div>
-            <label htmlFor="override-content-editor" className="block text-xs text-[var(--muted)] mb-1">
-              {draftKind === 'yaml' ? 'YAML 覆写内容' : 'JS 沙箱脚本（声明 main(config)）'}
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <label htmlFor="override-content-editor" className="block text-xs text-[var(--muted)]">
+                {draftKind === 'yaml' ? 'YAML 覆写内容' : 'JS 沙箱脚本（声明 main(config)）'}
+              </label>
+              {draftKind === 'yaml' && (
+                <div className="flex flex-wrap items-center gap-1" data-testid="override-yaml-presets">
+                  {YAML_OVERRIDE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={busy}
+                      data-testid={`override-preset-${preset.id}`}
+                      className="text-[11px] px-2 py-0.5 rounded bg-[var(--surface-2)] border border-[var(--line)] text-[var(--ink-2)] hover:text-[var(--brand-text)] hover:border-[var(--brand)] cursor-pointer disabled:opacity-45"
+                      onClick={() => {
+                        if (!draftName.trim()) setDraftName(preset.label)
+                        setDraftContent(preset.content)
+                        if (editorErr) setEditorErr(null)
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <CodeEditor
               id="override-content-editor"
               testId="override-content-editor"
