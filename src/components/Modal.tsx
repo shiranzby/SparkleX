@@ -7,6 +7,7 @@ interface ModalProps {
   title: string
   subtitle?: string
   onClose: () => void
+  closeDisabled?: boolean
   children: ReactNode
   footer?: ReactNode
   widthClass?: string
@@ -46,6 +47,7 @@ export function Modal({
   title,
   subtitle,
   onClose,
+  closeDisabled = false,
   children,
   footer,
   widthClass = 'max-w-2xl'
@@ -55,6 +57,8 @@ export function Modal({
   const panelRef = useRef<HTMLDivElement>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
+  const closeDisabledRef = useRef(closeDisabled)
+  closeDisabledRef.current = closeDisabled
 
   useEffect(() => {
     if (!open) return
@@ -81,7 +85,7 @@ export function Modal({
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
-        onCloseRef.current()
+        if (!closeDisabledRef.current) onCloseRef.current()
         return
       }
       if (e.key === 'Tab' && panel) {
@@ -133,7 +137,7 @@ export function Modal({
         backdropPointerDown.current = e.target === e.currentTarget
       }}
       onClick={(e) => {
-        if (backdropPointerDown.current && e.target === e.currentTarget) {
+        if (backdropPointerDown.current && e.target === e.currentTarget && !closeDisabled) {
           onClose()
         }
         backdropPointerDown.current = false
@@ -154,7 +158,8 @@ export function Modal({
           </div>
           <button
             type="button"
-            className="p-1.5 rounded-lg hover:bg-[var(--soft)] text-[var(--muted)] cursor-pointer border-0 bg-transparent"
+            disabled={closeDisabled}
+            className="p-1.5 rounded-lg hover:bg-[var(--soft)] text-[var(--muted)] cursor-pointer border-0 bg-transparent disabled:opacity-40 disabled:cursor-not-allowed"
             onClick={onClose}
             aria-label="关闭弹窗"
           >

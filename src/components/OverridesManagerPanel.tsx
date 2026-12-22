@@ -10,6 +10,7 @@ import type {
   ProfileMeta
 } from '../types/sparklex'
 import { runJsOverrideInSandbox } from '../utils/jsOverrideSandbox'
+import { CodeEditor } from './CodeEditor'
 import { CSelect } from './CSelect'
 import { Modal } from './Modal'
 import { SegmentedTabs } from './SegmentedTabs'
@@ -67,7 +68,10 @@ export function OverridesManagerPanel({
   const [draftOrder, setDraftOrder] = useState(0)
   const [draftContent, setDraftContent] = useState(DEFAULT_YAML_SNIPPET)
   const [editorErr, setEditorErr] = useState<string | null>(null)
-  const [sandboxStatus, setSandboxStatus] = useState<{ ok: boolean; text: string } | null>(null)
+  const [sandboxStatus, setSandboxStatus] = useState<{
+    tone: 'ok' | 'err' | 'running'
+    text: string
+  } | null>(null)
 
   // Diff modal state
   const [diffPreview, setDiffPreview] = useState<OverrideDiffPreview | null>(null)
@@ -268,21 +272,21 @@ export function OverridesManagerPanel({
     }
     const pid = draftScope === 'profile' ? draftProfileId : activeProfileId
     if (!pid) {
-      setSandboxStatus({ ok: false, text: '请先导入并选择目标订阅后再运行 JS 沙箱' })
+      setSandboxStatus({ tone: 'err', text: '请先导入并选择目标订阅后再运行 JS 沙箱' })
       return
     }
     if (busyRef.current) return
     setEditorErr(null)
     busyRef.current = true
     setBusy(true)
-    setSandboxStatus({ ok: true, text: '正在零网络 Web Worker 沙箱执行...' })
+    setSandboxStatus({ tone: 'running', text: '正在零网络 Web Worker 沙箱执行...' })
     try {
       const baseYaml = await api.getProfileYaml(pid)
       const res = await runJsOverrideInSandbox(baseYaml, draftContent)
       if (!mountedRef.current) return
       if (!res.ok || res.yaml === undefined) {
         setSandboxStatus({
-          ok: false,
+          tone: 'err',
           text: `执行失败 (${res.elapsedMs}ms)：${res.error ?? '未知错误'}`
         })
         return
@@ -308,13 +312,13 @@ export function OverridesManagerPanel({
       await api.saveOverrideRenderedYaml(overrideId, pid, res.yaml)
       if (!mountedRef.current) return
       setSandboxStatus({
-        ok: true,
+        tone: 'ok',
         text: `沙箱执行成功 (${res.elapsedMs}ms)，已保存补丁 (${res.yaml.length} 字符)`
       })
       void onApplied().catch(() => undefined)
     } catch (e) {
       if (mountedRef.current) {
-        setSandboxStatus({ ok: false, text: `沙箱或保存失败：${String(e)}` })
+        setSandboxStatus({ tone: 'err', text: `沙箱或保存失败：${String(e)}` })
       }
     } finally {
       busyRef.current = false
@@ -407,7 +411,7 @@ export function OverridesManagerPanel({
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] font-mono uppercase shrink-0">
                         {item.kind}
                       </span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface-2)] text-[var(--ink-2)] shrink-0">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--surface)] border border-[var(--line)] text-[var(--ink-2)] truncate max-w-full">
                         {scopeLabel}
                       </span>
                     </div>
@@ -474,6 +478,7 @@ export function OverridesManagerPanel({
         onClose={() => {
           if (!busy) setEditorOpen(false)
         }}
+        closeDisabled={busy}
         widthClass="max-w-3xl"
         footer={
           <>
@@ -512,6 +517,7 @@ export function OverridesManagerPanel({
         <div className="space-y-3">
           {editorErr && (
             <div
+              id="override-editor-error"
               role="alert"
               data-testid="override-editor-error"
               className="text-xs text-[var(--red-ink)] bg-[var(--red-bg)] px-3 py-2 rounded-lg"
@@ -529,7 +535,10 @@ export function OverridesManagerPanel({
                 id="override-name-input"
                 data-testid="override-name-input"
                 type="text"
-                className="sx-input text-xs"
+                disabled={busy}
+                aria-invalid={editorErr ? true : undefined}
+                aria-describedby={editorErr ? 'override-editor-error' : undefined}
+                className="sx-input text-xs disabled:opacity-60"
                 placeholder="例如：直连规则追加"
                 value={draftName}
                 onChange={(e) => {
@@ -547,7 +556,7 @@ export function OverridesManagerPanel({
                 ariaLabel="覆写类型"
                 value={draftKind}
                 onChange={(k) => {
-                  if (editingId) return
+                  if (editingId || busy) return
                   setDraftKind(k)
                   if (
                     !draftContent.trim() ||
@@ -559,8 +568,8 @@ export function OverridesManagerPanel({
                   setSandboxStatus(null)
                 }}
                 options={[
-                  { value: 'yaml', label: 'YAML 合并', disabled: Boolean(editingId) && draftKind !== 'yaml' },
-                  { value: 'js', label: 'JS 沙箱', disabled: Boolean(editingId) && draftKind !== 'js' }
+                  { value: 'yaml', label: 'YAML 合并', disabled: busy || (Boolean(editingId) && draftKind !== 'yaml') },
+                  { value: 'js', label: 'JS 沙箱', disabled: busy || (Boolean(editingId) && draftKind !== 'js') }
                 ]}
               />
             </div>
@@ -573,20 +582,23 @@ export function OverridesManagerPanel({
               ariaLabel="覆写作用域"
               value={draftScope}
               onChange={(s) => {
+                if (busy) return
                 setDraftScope(s)
+                setSandboxStatus(null)
                 if (s === 'profile' && !draftProfileId) {
                   setDraftProfileId(activeProfileId ?? profiles[0]?.id ?? '')
                 }
               }}
               options={[
-                { value: 'global', label: '全部订阅生效' },
-                { value: 'profile', label: '指定订阅', disabled: profiles.length === 0 }
+                { value: 'global', label: '全部订阅生效', disabled: busy },
+                { value: 'profile', label: '指定订阅', disabled: busy || profiles.length === 0 }
               ]}
             />
             <div className="flex items-center gap-2 text-xs text-[var(--ink-2)]">
               <span>启用</span>
               <ToggleSwitch
                 checked={draftEnabled}
+                disabled={busy}
                 ariaLabel="启用该配置覆写"
                 onChange={setDraftEnabled}
               />
@@ -599,8 +611,12 @@ export function OverridesManagerPanel({
               <CSelect
                 ariaLabel="选择覆写目标订阅"
                 value={draftProfileId}
+                disabled={busy}
                 options={profileOptions}
-                onChange={(v) => setDraftProfileId(v)}
+                onChange={(v) => {
+                  setDraftProfileId(v)
+                  setSandboxStatus(null)
+                }}
               />
             </div>
           )}
@@ -609,24 +625,32 @@ export function OverridesManagerPanel({
             <label htmlFor="override-content-editor" className="block text-xs text-[var(--muted)] mb-1">
               {draftKind === 'yaml' ? 'YAML 覆写内容' : 'JS 沙箱脚本（声明 main(config)）'}
             </label>
-            <textarea
+            <CodeEditor
               id="override-content-editor"
-              data-testid="override-content-editor"
-              rows={12}
-              className="sx-input font-mono text-xs leading-relaxed"
+              testId="override-content-editor"
+              ariaLabel={draftKind === 'yaml' ? 'YAML 覆写内容' : 'JS 沙箱脚本'}
+              language={draftKind}
               value={draftContent}
-              onChange={(e) => setDraftContent(e.target.value)}
+              disabled={busy}
+              minRows={12}
+              maxHeightClass="max-h-[420px]"
+              onChange={(next) => {
+                setDraftContent(next)
+                if (sandboxStatus) setSandboxStatus(null)
+              }}
             />
           </div>
 
           {sandboxStatus && (
             <div
-              role={sandboxStatus.ok ? 'status' : 'alert'}
+              role={sandboxStatus.tone === 'err' ? 'alert' : 'status'}
               data-testid="override-sandbox-status"
               className={`text-[11px] px-3 py-2 rounded-lg ${
-                sandboxStatus.ok
+                sandboxStatus.tone === 'ok'
                   ? 'bg-[var(--green-bg)] text-[var(--green-ink)]'
-                  : 'bg-[var(--red-bg)] text-[var(--red-ink)]'
+                  : sandboxStatus.tone === 'err'
+                    ? 'bg-[var(--red-bg)] text-[var(--red-ink)]'
+                    : 'bg-[var(--surface-2)] text-[var(--ink-2)]'
               }`}
             >
               {sandboxStatus.text}
@@ -667,6 +691,7 @@ export function OverridesManagerPanel({
         onClose={() => {
           if (!busy) setDeleteTarget(null)
         }}
+        closeDisabled={busy}
         widthClass="max-w-sm"
         footer={
           <>

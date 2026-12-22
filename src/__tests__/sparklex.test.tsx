@@ -6607,6 +6607,7 @@ describe('SparkleX core UI & interactions', () => {
       fireEvent.click(pv.getByTestId('overrides-preview-diff-btn'))
       expect(await screen.findByTestId('override-diff-modal')).toHaveTextContent('JsSecond')
       fireEvent.keyDown(window, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByTestId('override-diff-modal')).not.toBeInTheDocument())
 
       // Delete both overrides to keep mock state clean
       for (const n of ['JsSecond', 'YamlFirst']) {
@@ -6623,6 +6624,80 @@ describe('SparkleX core UI & interactions', () => {
         profiles: prevProfiles,
         toast: prevToast
       })
+    }
+  })
+
+  it('Round 54: Zero-dep CodeEditor handles YAML lint line pin, Ctrl+F Escape inside Modal, Tab/Shift+Tab indent, and mounts in Profiles/Overrides/Settings', async () => {
+    const { CodeEditor } = await import('../components/CodeEditor')
+    const { Modal } = await import('../components/Modal')
+    const { SettingsPage } = await import('../pages/Settings')
+    const { ProfilesPage } = await import('../pages/Profiles')
+
+    // 1. Standalone CodeEditor inside Modal: Ctrl+F -> match count -> Escape keeps Modal open
+    const modalClose = vi.fn()
+    const Wrapper = () => {
+      const [val, setVal] = useState('rules:\n  - DOMAIN,alpha.test,PROXY\n  - DOMAIN,alpha.test,DIRECT\n')
+      return (
+        <Modal open title="编辑器测试弹窗" onClose={modalClose}>
+          <CodeEditor
+            testId="demo-editor"
+            ariaLabel="YAML 编辑器"
+            language="yaml"
+            value={val}
+            onChange={setVal}
+          />
+        </Modal>
+      )
+    }
+    const view = render(<Wrapper />)
+    const ta = (await screen.findByTestId('demo-editor')) as HTMLTextAreaElement
+
+    // Tab inserts 2 spaces, Shift+Tab outdents 2 spaces
+    ta.setSelectionRange(0, 0)
+    fireEvent.keyDown(ta, { key: 'Tab' })
+    await waitFor(() => expect(ta.value.startsWith('  rules:')).toBe(true))
+    ta.setSelectionRange(0, 2)
+    fireEvent.keyDown(ta, { key: 'Tab', shiftKey: true })
+    await waitFor(() => expect(ta.value.startsWith('rules:')).toBe(true))
+
+    // Ctrl+F search finds 2 matches; Enter advances; Escape closes search bar WITHOUT closing Modal
+    fireEvent.keyDown(ta, { key: 'f', ctrlKey: true })
+    const searchInput = await screen.findByTestId('code-editor-search-input')
+    fireEvent.change(searchInput, { target: { value: 'alpha.test' } })
+    expect(screen.getByTestId('code-editor-search-count')).toHaveTextContent('1/2')
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    expect(screen.getByTestId('code-editor-search-count')).toHaveTextContent('2/2')
+    fireEvent.keyDown(searchInput, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('code-editor-search-bar')).not.toBeInTheDocument())
+    expect(modalClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+    // Invalid YAML triggers debounced lint error line pin
+    fireEvent.change(ta, { target: { value: 'ok: 1\nbad: [1, 2\n' } })
+    const errBox = await screen.findByTestId('code-editor-error', {}, { timeout: 1500 })
+    expect(errBox).toHaveAttribute('role', 'alert')
+    const errGutter = screen.getByTestId('code-editor-gutter').querySelector('[data-error-line="true"]')
+    expect(errGutter).not.toBeNull()
+    view.unmount()
+
+    // 2. SettingsPage mounts CodeEditor for custom CSS
+    const prevSettings = useAppStore.getState().settings
+    const prevProfiles = useAppStore.getState().profiles
+    try {
+      await useAppStore.getState().bootstrap()
+      const sv = render(<SettingsPage />)
+      fireEvent.click(await sv.findByRole('tab', { name: '界面与模块定制' }))
+      expect(await sv.findByTestId('settings-custom-css-editor')).toBeInTheDocument()
+      sv.unmount()
+
+      // 3. ProfilesPage Override modal mounts CodeEditor with override-content-editor testId
+      const pv = render(<ProfilesPage />)
+      fireEvent.click(await pv.findByTestId('overrides-new-yaml-btn'))
+      expect(await screen.findByTestId('override-content-editor')).toBeInTheDocument()
+      expect(screen.getByTestId('override-content-editor-wrapper')).toBeInTheDocument()
+      pv.unmount()
+    } finally {
+      useAppStore.setState({ settings: prevSettings, profiles: prevProfiles })
     }
   })
 })

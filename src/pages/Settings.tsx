@@ -23,6 +23,7 @@ import {
   X
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { CodeEditor } from '../components/CodeEditor'
 import { CSelect, type CSelectOption } from '../components/CSelect'
 import { NAV_ITEMS } from '../components/Layout'
 import { Modal } from '../components/Modal'
@@ -2557,18 +2558,21 @@ export function SettingsPage() {
                   </button>
                 </div>
               </div>
-              <textarea
-                aria-label="自定义 CSS"
+              <CodeEditor
+                testId="settings-custom-css-editor"
+                ariaLabel="自定义 CSS"
+                language="css"
                 value={customCssDraft}
+                minRows={8}
+                maxHeightClass="max-h-[320px]"
                 onFocus={() => {
                   focusedFieldRef.current = 'customCss'
                 }}
-                onChange={(e) => setCustomCssDraft(e.target.value)}
+                onChange={(next) => setCustomCssDraft(next)}
                 onBlur={() => {
                   focusedFieldRef.current = null
                 }}
                 placeholder="/* 例如：.sx-card { border-radius: 16px; } */"
-                className="sx-input min-h-[180px] font-mono text-xs resize-y"
               />
             </div>
           </div>

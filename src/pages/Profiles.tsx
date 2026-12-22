@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { CodeEditor } from '../components/CodeEditor'
 import { CSelect, type CSelectOption } from '../components/CSelect'
 import { FlagText } from '../components/FlagIcon'
 import { Modal } from '../components/Modal'
@@ -1593,10 +1594,14 @@ export function ProfilesPage() {
           </>
         }
       >
-        <textarea
-          className="sx-input font-mono text-xs leading-relaxed h-[50vh] min-h-[220px] resize-none"
+        <CodeEditor
+          testId="profile-yaml-editor"
+          ariaLabel="编辑订阅 YAML"
+          language="yaml"
           value={editYaml}
-          onChange={(e) => setEditYaml(e.target.value)}
+          minRows={16}
+          maxHeightClass="max-h-[55vh]"
+          onChange={setEditYaml}
         />
       </Modal>
 
@@ -1618,11 +1623,19 @@ export function ProfilesPage() {
         open={deleteTarget !== null}
         title="确认删除订阅配置"
         subtitle={deleteTarget ? `即将移除「${deleteTarget.name}」及其本地 YAML 文件` : undefined}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          if (!busy) setDeleteTarget(null)
+        }}
+        closeDisabled={busy}
         widthClass="max-w-sm"
         footer={
           <>
-            <button type="button" className="sx-btn" onClick={() => setDeleteTarget(null)}>
+            <button
+              type="button"
+              disabled={busy}
+              className="sx-btn disabled:opacity-45"
+              onClick={() => setDeleteTarget(null)}
+            >
               取消
             </button>
             <button

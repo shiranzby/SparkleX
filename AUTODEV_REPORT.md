@@ -1,9 +1,14 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 10:56:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.6.0`） ｜ 自主级别：`L3` ｜ 当前阶段：`R76–R79（v0.6.0）YAML/JS 沙箱配置覆写双审通过，继续推进 R80+（零依赖 CodeEditor）` ｜ 基线：`168 Rust 单测 + 7 隔离集成 + 73 Vitest + 380 CDP`
+> 最后更新：`2026-12-22 11:03:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.6.1`） ｜ 自主级别：`L3` ｜ 当前阶段：`R80–R82（v0.6.1）零依赖 CodeEditor 落地并完成 380 CDP 验收，继续推进 R83–R84（预设与备份接入）` ｜ 基线：`168 Rust 单测 + 7 隔离集成 + 74 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R79）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R82）
+
+- **第 80–82 轮（已通过 · P1 · `v0.6.1`）：零依赖 `CodeEditor.tsx`（同步滚动行号/语法高亮/YAML 实时纠错/弹窗安全 `Ctrl+F`）并接入三大编辑入口**
+  > 改动核心：新增零新依赖 `src/components/CodeEditor.tsx`（纯 React `<span>` 分词高亮 `yaml`/`js`/`css`，零 `dangerouslySetInnerHTML`，`CODE_EDITOR_HIGHLIGHT_LIMIT = 65_536` 超大文本自动降级纯文本保证流畅；行号槽/`<pre aria-hidden>`/透明 `<textarea>` 像素级同步滚动与 `pt-2.5 pb-6` 留白；防抖 200ms `js-yaml` `JSON_SCHEMA` 实时语法校验并高亮出错行号与 `role="alert"`；内联 `Ctrl+F` 搜索条支持 `Enter`/`Shift+Enter` 与 IME 守卫，`Escape` 调用 `stopPropagation` + `stopImmediatePropagation` 不误关父级 `<Modal>`；`Tab`/`Shift+Tab` 两空格缩进/反缩进保持选区）
+  > 整合与 7B #3 MINOR 消化：`Profiles.tsx`（订阅 YAML 弹窗 + 删除取消按钮 `busy` 禁用）、`OverridesManagerPanel.tsx`（覆写编辑器保留 `override-content-editor` testId、作用域徽章高对比截断、沙箱 `running` 中性态、编辑清过期提示、`busy` 锁表单与 `aria-invalid`/`aria-describedby`）、`Settings.tsx`（自定义 CSS 编辑器）、`Modal.tsx`（新增 `closeDisabled` 同步禁用关闭按钮/ESC/遮罩）；新增 Round 54 单测
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`pnpm typecheck` 0 错、`pnpm test` **74/74**（含 Round 54）、`pnpm build` 2.39s、`node scripts/audit-layout-cdp.mjs` **380/380** 零问题零报错
 
 - **第 76–79 轮（已通过 · P1 · `v0.6.0` · 双审 `7A #3` / `7B #3` approve）：YAML 深度合并覆写 + CSP 安全零网络 JS Web Worker 沙箱**
   > 改动核心：`src-tauri/src/overrides.rs` 新增 `OverrideKind`/`OverrideScope`/`OverrideItem`/`OverrideStore`/`OverrideDiffPreview`，支持 `+key` 前置、`key+` 追加、`-key` 删除与深度递归合并（上限 32 条、源码 2 MiB、渲染补丁 4 MiB、嵌套深度 16 / 节点 10,000 覆盖键与值），`reject_yaml_anchors_and_aliases` 按 `\n`/`\r`/`\u{0085}`/`\u{2028}`/`\u{2029}` 全换行切分封禁 YAML 锚点/别名炸弹（含多行引号、流式逗号与非 ASCII/点号锚点，放行 URL `?a=1&b=2` 与 Clash `*google*`/`*.lan` 通配符），全路径 `has_reparse_point_in_ancestry` + `read_regular_file_capped` + trimmed ID，JS 渲染补丁统一走 `merge_yaml_values` 合并且 `save_override_rendered_yaml` 校验 JS 条目存在性，`OverrideRollbackSnapshot` 补齐 `capture_index_only` 与 `<id>--*.yaml` 全量渲染快照；`commands.rs`/`lib.rs` 注册 8 条命令、`reconcile_and_apply_full_opts_for_profile` 透传显式 `active_profile_id_override`、全路径失败原子回滚、`save_settings_unlocked` 在 `raw=None` 时亦应用全局覆写
