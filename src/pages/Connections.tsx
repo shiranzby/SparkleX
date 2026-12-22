@@ -323,22 +323,25 @@ export function ConnectionsPage() {
     const justResumed = !prevActiveRef.current && active
     prevActiveRef.current = active
     if (!active) return
-    const tickClock = setInterval(() => {
-      setNowMs(Date.now())
-    }, 1000)
+    let inFlight = false
     const poll = () => {
+      if (inFlight) return
+      inFlight = true
+      const tasks: Array<Promise<unknown>> = []
       if (monitorMode !== 'system') {
-        void refreshConnections().catch(() => undefined)
+        tasks.push(refreshConnections().catch(() => undefined))
       }
       if (monitorMode === 'system' || (monitorMode === 'auto' && !hasCoreConnsRef.current)) {
-        void fetchSystemSnapshot()
+        tasks.push(fetchSystemSnapshot())
       }
+      void Promise.allSettled(tasks).finally(() => {
+        inFlight = false
+      })
     }
     if (justResumed) poll()
     const intervalMs = Math.max(1000, Math.min(10_000, adv.telemetryIntervalMs || 2200))
     const timer = setInterval(poll, intervalMs)
     return () => {
-      clearInterval(tickClock)
       clearInterval(timer)
     }
   }, [paused, docVisible, monitorMode, adv.telemetryIntervalMs, refreshConnections, fetchSystemSnapshot])
@@ -353,6 +356,17 @@ export function ConnectionsPage() {
     if (connections.length > 0) return connections
     return sysSnap?.connections ?? connections
   }, [monitorMode, connections, sysSnap])
+
+  const showDurationCol = visibleFields.has('duration')
+  useEffect(() => {
+    if (paused || !docVisible || connTab !== 'active' || activeRawConnections.length === 0 || !showDurationCol) {
+      return
+    }
+    const tickClock = setInterval(() => {
+      setNowMs(Date.now())
+    }, 1000)
+    return () => clearInterval(tickClock)
+  }, [paused, docVisible, connTab, activeRawConnections.length, showDurationCol])
 
   // Compute live per-connection upload/download rates and track newly closed connections
   useEffect(() => {

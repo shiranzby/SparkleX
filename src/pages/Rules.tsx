@@ -136,11 +136,17 @@ export function RulesPage() {
     userRules,
     pageFilterIntent,
     consumePageFilterIntent,
-    refreshUserRules,
     notify
   } = useAppStore()
   const activeProfileId = profiles.activeId
   const scrollParent = useScrollParent()
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Visual zero-YAML overrides draft (persists across tab/page unmounts while dirty)
   const initialUserRulesJson = useMemo(() => JSON.stringify(userRules), [userRules])
@@ -377,19 +383,20 @@ export function RulesPage() {
       const savedJson = JSON.stringify(saved)
       prevUserRulesJsonRef.current = savedJson
       useAppStore.setState({ userRules: saved })
-      setDraftBaseJson(savedJson)
-      if (JSON.stringify(draftLatestRef.current) === submittedJson) {
-        savedUserRulesDraft = null
-        setDraft(saved)
+      if (mountedRef.current) {
+        setDraftBaseJson(savedJson)
+        if (JSON.stringify(draftLatestRef.current) === submittedJson) {
+          savedUserRulesDraft = null
+          setDraft(saved)
+        }
       }
-      await refreshUserRules()
       await loadRuntimeYaml()
       notify('ok', '自定义覆写规则已保存并热重载')
     } catch (e) {
       notify('err', String(e))
     } finally {
       savingOverridesRef.current = false
-      setSavingOverrides(false)
+      if (mountedRef.current) setSavingOverrides(false)
     }
   }
   saveOverridesRef.current = handleSaveOverrides

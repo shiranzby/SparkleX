@@ -1053,7 +1053,8 @@ export function ProxiesPage() {
       }
     }
     if (!wasOpen) {
-      window.setTimeout(() => scrollToEl(), 280)
+      if (locateTimerRef.current !== null) window.clearTimeout(locateTimerRef.current)
+      locateTimerRef.current = window.setTimeout(() => scrollToEl(), 280)
     } else {
       scrollToEl()
     }
@@ -1172,10 +1173,12 @@ export function ProxiesPage() {
 
   const mountedRef = useRef(true)
 
+  const locateTimerRef = useRef<number | null>(null)
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (locateTimerRef.current !== null) window.clearTimeout(locateTimerRef.current)
     }
   }, [])
 
@@ -1202,7 +1205,8 @@ export function ProxiesPage() {
 
   const handleTestGroup = async (
     group: ProxyGroupView,
-    silent = false
+    silent = false,
+    skipRefresh = false
   ): Promise<{
     ok: number
     total: number
@@ -1242,7 +1246,7 @@ export function ProxiesPage() {
         }
       }
       recordDelays(updates)
-      void refreshProxies().catch(() => undefined)
+      if (!skipRefresh) void refreshProxies().catch(() => undefined)
       if (!silent) {
         if (okCount === 0) {
           notify('err', `整组测速完成（${group.name}）：所有节点均超时或不可达`)
@@ -1260,7 +1264,7 @@ export function ProxiesPage() {
       }
       return { ok: okCount, total: targets.length, delays: resultMap }
     } catch (e) {
-      if (mountedRef.current && profileEpochRef.current === startEpoch) {
+      if (!skipRefresh && mountedRef.current && profileEpochRef.current === startEpoch) {
         void refreshProxies().catch(() => undefined)
       }
       const msg = String(e)
@@ -1297,7 +1301,7 @@ export function ProxiesPage() {
       for (let i = 0; i < groupsToTest.length; i += 2) {
         if (!mountedRef.current || profileEpochRef.current !== startEpoch) return
         const batch = groupsToTest.slice(i, i + 2)
-        const settled = await Promise.allSettled(batch.map((g) => handleTestGroup(g, true)))
+        const settled = await Promise.allSettled(batch.map((g) => handleTestGroup(g, true, true)))
         batch.forEach((g, idx) => {
           const s = settled[idx]
           if (!s || s.status === 'rejected') {
@@ -1322,6 +1326,7 @@ export function ProxiesPage() {
         })
       }
       if (!mountedRef.current || profileEpochRef.current !== startEpoch) return
+      void refreshProxies().catch(() => undefined)
       let okCount = 0
       for (const t of uniqueTargets) {
         if ((measuredDelays.get(t) ?? 0) > 0) okCount += 1

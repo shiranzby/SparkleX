@@ -56,15 +56,20 @@ export function formatConnectionsCsv(rows: ConnectionsCsvRow[]): string {
 
 function hasNestedQuantifierReDoS(pattern: string): boolean {
   let groupHasQuantifier = false
-  const stack: boolean[] = []
+  let groupHasAlternation = false
+  const stack: Array<{ quant: boolean; alt: boolean }> = []
   let inClass = false
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]
     if (ch === '\\') {
-      // Backreference with quantifier can also trigger exponential backtracking
+      // Backreference with quantifier (including multi-digit like \10+) can trigger exponential backtracking
       if (i + 1 < pattern.length && /[1-9]/.test(pattern[i + 1])) {
-        const next = pattern[i + 2]
-        if (next === '+' || next === '*' || next === '{') return true
+        let j = i + 1
+        while (j < pattern.length && /[0-9]/.test(pattern[j])) j++
+        const next = pattern[j]
+        if (next === '+' || next === '*' || next === '?' || next === '{') return true
+        i = j - 1
+        continue
       }
       i++
       continue
@@ -79,20 +84,28 @@ function hasNestedQuantifierReDoS(pattern: string): boolean {
     }
     if (inClass) continue
     if (ch === '(') {
-      stack.push(groupHasQuantifier)
+      stack.push({ quant: groupHasQuantifier, alt: groupHasAlternation })
       groupHasQuantifier = false
+      groupHasAlternation = false
+      continue
+    }
+    if (ch === '|') {
+      groupHasAlternation = true
       continue
     }
     if (ch === ')') {
       const innerHadQuant: boolean = groupHasQuantifier
-      const prev: boolean = stack.pop() ?? false
+      const innerHadAlt: boolean = groupHasAlternation
+      const prev = stack.pop() ?? { quant: false, alt: false }
       const next = pattern[i + 1]
-      const groupQuantified: boolean = next === '+' || next === '*' || next === '{'
-      if (innerHadQuant && groupQuantified) return true
-      groupHasQuantifier = prev || innerHadQuant || groupQuantified
+      const groupQuantified: boolean =
+        next === '+' || next === '*' || next === '?' || next === '{'
+      if ((innerHadQuant || innerHadAlt) && groupQuantified) return true
+      groupHasQuantifier = prev.quant || innerHadQuant || groupQuantified
+      groupHasAlternation = prev.alt
       continue
     }
-    if (ch === '+' || ch === '*') {
+    if (ch === '+' || ch === '*' || ch === '?') {
       groupHasQuantifier = true
     } else if (ch === '{') {
       const close = pattern.indexOf('}', i + 1)
@@ -117,8 +130,9 @@ export function safeCompileRegex(
   if (hasNestedQuantifierReDoS(clean)) {
     return { regex: null, error: '正则表达式包含嵌套量词或高回溯风险，已拒绝编译' }
   }
+  const safeFlags = flags.replace(/[gy]/g, '')
   try {
-    return { regex: new RegExp(clean, flags), error: null }
+    return { regex: new RegExp(clean, safeFlags), error: null }
   } catch (err) {
     return {
       regex: null,
@@ -204,7 +218,10 @@ export function matchCompiledNodeTags(
   if (!nodeName || compiled.length === 0) return []
   const labels: string[] = []
   for (const r of compiled) {
-    if (r.regex.test(nodeName) && !labels.includes(r.label)) {
+    const rx = r.regex.global || r.regex.sticky
+      ? new RegExp(r.regex.source, r.regex.flags.replace(/[gy]/g, ''))
+      : r.regex
+    if (rx.test(nodeName) && !labels.includes(r.label)) {
       labels.push(r.label)
     }
   }

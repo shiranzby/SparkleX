@@ -745,13 +745,13 @@ export function SettingsPage() {
     setUrlSchemeErr(null)
     try {
       const next = await api.setUrlSchemeEnabled(enabled)
-      setUrlSchemeStatus(next)
+      if (mountedRef.current) setUrlSchemeStatus(next)
       notify('ok', enabled ? '已注册 HKCU clash:// 与 mihomo:// 协议关联' : '已解除 clash:// 与 mihomo:// 协议关联')
     } catch (e) {
-      setUrlSchemeErr(String(e))
+      if (mountedRef.current) setUrlSchemeErr(String(e))
     } finally {
       urlSchemeBusyRef.current = false
-      setUrlSchemeBusy(false)
+      if (mountedRef.current) setUrlSchemeBusy(false)
     }
   }
 
@@ -1127,6 +1127,7 @@ export function SettingsPage() {
         filePath = 'C:\\Pictures\\wallpaper.png'
       }
       const savedName = await api.importCustomWallpaper(filePath)
+      if (!mountedRef.current) return
       await patchAdvanced({ wallpaperMode: 'custom', wallpaperDataPath: savedName })
       notify('ok', '已导入自定义背景壁纸')
     } catch (e) {
@@ -1137,8 +1138,10 @@ export function SettingsPage() {
   const handleClearWallpaper = async () => {
     try {
       await api.clearCustomWallpaper()
+      if (!mountedRef.current) return
+      const curMode = useAppStore.getState().settings?.advanced?.wallpaperMode ?? 'none'
       await patchAdvanced({
-        wallpaperMode: adv.wallpaperMode === 'custom' ? 'none' : adv.wallpaperMode,
+        wallpaperMode: curMode === 'custom' ? 'none' : curMode,
         wallpaperDataPath: null
       })
       notify('info', '已清除自定义背景壁纸')
@@ -1192,7 +1195,7 @@ export function SettingsPage() {
         a.click()
       } finally {
         a.remove()
-        URL.revokeObjectURL(url)
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
       }
       notify('ok', '已导出全量配置备份 JSON（已自动脱敏 WebDAV 与代理池密码）')
     } catch (e) {
@@ -3901,6 +3904,14 @@ export function SettingsPage() {
                   <RefreshCw className={`w-3.5 h-3.5 ${checkingAppRelease ? 'animate-spin' : ''}`} />
                   <span>{checkingAppRelease ? '检查中...' : '检查应用更新'}</span>
                 </button>
+                <div className="flex items-center gap-1.5 text-[11px] text-[var(--ink-2)]">
+                  <ToggleSwitch
+                    checked={updateUseProxy}
+                    ariaLabel="检查应用更新时通过本地代理"
+                    onChange={setUpdateUseProxy}
+                  />
+                  <span>{updateUseProxy ? '经本地代理' : '直连'}</span>
+                </div>
                 <button
                   type="button"
                   className="sx-btn text-xs"

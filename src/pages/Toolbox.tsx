@@ -260,6 +260,7 @@ export function ToolboxPage() {
     void warmBaselineAudit(false)
   }, [])
 
+  const repairDeepSeqRef = useRef(0)
   const runRepair = async (actionId: string) => {
     setBusy(actionId)
     try {
@@ -267,14 +268,17 @@ export function ToolboxPage() {
       const refreshErr = await refreshAll(true)
       await syncFromBackendEvent()
       if (deepReport) {
+        const seq = ++repairDeepSeqRef.current
         const refreshed = await api.runDeepNetProbes(pmtuHost.trim() || null)
-        setDeepReport(refreshed)
+        if (mountedRef.current && repairDeepSeqRef.current === seq) {
+          setDeepReport(refreshed)
+        }
       }
       if (!refreshErr) notify('ok', `已完成：${snap.description}`)
     } catch (e) {
       notify('err', String(e))
     } finally {
-      setBusy(null)
+      if (mountedRef.current) setBusy(null)
     }
   }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpToLine,
   Check,
@@ -178,16 +178,28 @@ export function LogsPage() {
   const seenKeysRef = useRef<Set<string>>(new Set())
   const seededTabsRef = useRef<{ core: boolean; app: boolean }>({ core: false, app: false })
   const inFlightRef = useRef(false)
+  const pendingTabRef = useRef<LogSourceTab | null>(null)
+  const prevScrollHeightRef = useRef(0)
+  const prevNewestKeyRef = useRef('')
+  const copiedTimerRef = useRef<number | null>(null)
   const docVisible = useDocumentVisible()
   const prevActiveRef = useRef(true)
 
-  const loadLogs = useCallback(async () => {
-    if (inFlightRef.current) return
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+  }, [])
+
+  const loadLogs = useCallback(async (overrideTab?: LogSourceTab) => {
+    const reqTab = overrideTab ?? tab
+    if (inFlightRef.current) {
+      if (overrideTab) pendingTabRef.current = overrideTab
+      return
+    }
     inFlightRef.current = true
     try {
       const [core, app] = await Promise.all([
         api.getCoreLogs(),
-        tab === 'app' ? api.getAppLogs() : Promise.resolve<string[] | null>(null)
+        reqTab === 'app' ? api.getAppLogs() : Promise.resolve<string[] | null>(null)
       ])
       setCachedLogsSnapshot(app !== null ? { coreLines: core, appLines: app } : { coreLines: core })
       setCoreLines(core)
@@ -196,12 +208,17 @@ export function LogsPage() {
       // ignore transient poll failures while core stops
     } finally {
       inFlightRef.current = false
+      const pending = pendingTabRef.current
+      if (pending) {
+        pendingTabRef.current = null
+        void loadLogs(pending)
+      }
     }
   }, [tab])
 
   useEffect(() => {
-    void loadLogs()
-  }, [loadLogs])
+    void loadLogs(tab)
+  }, [loadLogs, tab])
 
   useEffect(() => {
     const active = !paused && docVisible
@@ -233,11 +250,16 @@ export function LogsPage() {
   useEffect(() => {
     if (parsedEntries.length > 0) {
       seededTabsRef.current[tab] = true
-      for (const e of parsedEntries) {
-        seenKeysRef.current.add(e.raw)
+      const rawList = tab === 'core' ? coreLines : appLines
+      if (seenKeysRef.current.size > 4000) {
+        seenKeysRef.current = new Set(rawList.slice(-1500))
+      } else {
+        for (const e of parsedEntries) {
+          seenKeysRef.current.add(e.raw)
+        }
       }
     }
-  }, [parsedEntries, tab])
+  }, [parsedEntries, tab, coreLines, appLines])
 
   const levelCounts = useMemo(() => {
     const counts: Record<LogLevelFilter, number> = {
@@ -272,11 +294,27 @@ export function LogsPage() {
     return matched.slice().reverse()
   }, [parsedEntries, query, levelFilter, regexMode, compiledRegex])
 
-  useEffect(() => {
-    if (!autoScrollLock && viewportRef.current && atTop) {
-      viewportRef.current.scrollTop = 0
+  const newestEntryKey = filteredNewestFirst[0]?.raw ?? ''
+  useLayoutEffect(() => {
+    const vp = viewportRef.current
+    if (!vp) return
+    const nextScrollHeight = vp.scrollHeight
+    const prevScrollHeight = prevScrollHeightRef.current
+    const prevNewestKey = prevNewestKeyRef.current
+    if (
+      prevNewestKey &&
+      newestEntryKey &&
+      newestEntryKey !== prevNewestKey &&
+      nextScrollHeight > prevScrollHeight &&
+      (autoScrollLock || !atTop)
+    ) {
+      vp.scrollTop += nextScrollHeight - prevScrollHeight
+    } else if (!autoScrollLock && atTop && newestEntryKey !== prevNewestKey) {
+      vp.scrollTop = 0
     }
-  }, [parsedEntries.length, autoScrollLock, atTop])
+    prevScrollHeightRef.current = nextScrollHeight
+    prevNewestKeyRef.current = newestEntryKey
+  }, [newestEntryKey, filteredNewestFirst.length, autoScrollLock, atTop])
 
   const buildDiagnosticHeader = useCallback(() => {
     const lines = [
@@ -301,7 +339,8 @@ export function LogsPage() {
     const ok = await copyTextWithFallback(payload)
     if (ok) {
       setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 2000)
       notify('ok', `已复制 ${filteredNewestFirst.length} 条脱敏日志到剪贴板`)
     } else {
       notify('err', '复制失败，请使用「导出诊断包」')
@@ -338,6 +377,9 @@ export function LogsPage() {
         setAppLines([])
         setCachedLogsSnapshot({ appLines: [] })
       }
+      seenKeysRef.current.clear()
+      prevScrollHeightRef.current = 0
+      prevNewestKeyRef.current = ''
       notify('ok', '当前日志视图已清空')
     } catch (e) {
       notify('err', String(e))

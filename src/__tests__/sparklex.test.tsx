@@ -6831,11 +6831,19 @@ describe('SparkleX core UI & interactions', () => {
     const {
       NODE_TAG_RULES_KEY,
       formatConnectionsCsv,
-      neutralizeCsvCell
+      neutralizeCsvCell,
+      safeCompileRegex
     } = await import('../utils/powerFeatures')
     const { ConnectionsPage } = await import('../pages/Connections')
     const { LogsPage } = await import('../pages/Logs')
     const { ProxiesPage } = await import('../pages/Proxies')
+
+    // ReDoS guards reject overlapping alternation, optional nested quantifiers & multi-digit backrefs
+    expect(safeCompileRegex('(a|aa)+').regex).toBeNull()
+    expect(safeCompileRegex('(a?)+').regex).toBeNull()
+    expect(safeCompileRegex('(a)\\10+').regex).toBeNull()
+    expect(safeCompileRegex('香港|HK').regex).not.toBeNull()
+    expect(safeCompileRegex('info|warn', 128, 'ig').regex?.global).toBe(false)
 
     // 1. Strict CSV formula-injection neutralization (incl. leading whitespace)
     expect(neutralizeCsvCell('=CMD("calc")')).toBe('"\'=CMD(""calc"")"')

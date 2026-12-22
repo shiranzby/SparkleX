@@ -292,9 +292,15 @@ export function CodeEditor({
     searchInputRef.current?.focus()
   }
 
+  const focusTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current)
+  }, [])
+
   const openSearch = () => {
     setSearchOpen(true)
-    window.setTimeout(() => {
+    if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current)
+    focusTimerRef.current = window.setTimeout(() => {
       searchInputRef.current?.focus()
       searchInputRef.current?.select()
     }, 0)
