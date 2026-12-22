@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   Globe,
   Info,
   Layers,
@@ -28,6 +29,7 @@ import {
 import { CascadeRoutePicker, formatRouteTargetSummary } from '../components/CascadeRoutePicker'
 import { Modal } from '../components/Modal'
 import { OutboundTargetPicker } from '../components/OutboundTargetPicker'
+import { formatConnectionsCsv } from '../utils/powerFeatures'
 import { SegmentedTabs } from '../components/SegmentedTabs'
 import { ToggleSwitch } from '../components/ToggleSwitch'
 import { api } from '../services/api'
@@ -1080,12 +1082,56 @@ export function ConnectionsPage() {
 
             <button
               type="button"
+              data-testid="connections-export-csv-btn"
+              disabled={filtered.length === 0}
+              onClick={() => {
+                const csv = formatConnectionsCsv(
+                  filtered.map((item) => ({
+                    host: item.raw.host || item.raw.sniffHost || item.raw.destinationIp,
+                    process: getConnProcessName(item.raw),
+                    ip: item.raw.destinationIp,
+                    port: item.raw.destinationPort,
+                    network: item.raw.network,
+                    rule: item.raw.rule,
+                    chain: item.raw.chains.join(' -> '),
+                    uploadBytes: item.raw.upload,
+                    downloadBytes: item.raw.download,
+                    durationSecs: Math.round(item.durationSecs)
+                  }))
+                )
+                const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' })
+                const url = URL.createObjectURL(blob)
+                const a = document.createElement('a')
+                a.href = url
+                a.download = `sparklex-connections-${Date.now()}.csv`
+                document.body.appendChild(a)
+                a.click()
+                document.body.removeChild(a)
+                URL.revokeObjectURL(url)
+                notify('ok', `已导出 ${filtered.length} 条连接记录（已防 CSV 公式注入）`)
+              }}
+              className="px-3 py-1.5 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 disabled:opacity-40 sx-pressable"
+            >
+              <Download className="w-3.5 h-3.5" /> 导出 CSV
+            </button>
+            <button
+              type="button"
+              data-testid="connections-pause-btn"
+              aria-pressed={paused}
               onClick={() => setPaused((p) => !p)}
               className="px-3 py-1.5 text-xs rounded-[9px] border border-[var(--line)] hover:border-[var(--line-strong)] flex items-center gap-1 sx-pressable"
             >
               {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
               {paused ? '继续' : '暂停'}
             </button>
+            {paused && (
+              <span
+                data-testid="connections-paused-badge"
+                className="text-[11px] px-2 py-0.5 rounded bg-[var(--amber-bg)] text-[var(--amber-ink)] font-medium"
+              >
+                已暂停采样
+              </span>
+            )}
             <button
               type="button"
               onClick={() => {

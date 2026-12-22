@@ -1,9 +1,13 @@
 # 自动化开发进度汇报（AUTODEV_REPORT）
 
-> 最后更新：`2026-12-22 11:17:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.7.1`） ｜ 自主级别：`L3` ｜ 当前阶段：`R87–R88（v0.7.1）规则命中模拟器与 Mihomo DNS 工作台通过，继续推进 R89–R90（连接/日志/代理增强）` ｜ 基线：`171 Rust 单测 + 7 隔离集成 + 76 Vitest + 380 CDP`
+> 最后更新：`2026-12-22 11:21:00` ｜ 项目：`SparkleX`（公开仓库 `shiranzby/SparkleX` · `v0.7.2`） ｜ 自主级别：`L3` ｜ 当前阶段：`R89–R90（v0.7.2）连接/日志/代理节点效率增强通过，继续推进 R91–R92（便携模式与 HKCU URL Scheme）` ｜ 基线：`171 Rust 单测 + 7 隔离集成 + 77 Vitest + 380 CDP`
 > 外环基线：零新增依赖；Wave 5 桌面发行包仍停留在 `a59a97c`（`31,899,136` 字节，`SHA256=CD0364B1...2C1`），待决策 Windows 服务/JS 覆写/发布基建后统一出包
 
-## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R88）
+## 1. 各轮次执行记录（滚动保留最近 10 轮：R46–R90）
+
+- **第 89–90 轮（已通过 · P1 · `v0.7.2`）：Connections CSV 防公式注入导出 / 暂停标识、Logs 安全正则与自动滚动锁、Proxies 自定义正则节点标签**
+  > 改动核心：新增 `src/utils/powerFeatures.ts`（`neutralizeCsvCell` 拦截 `=+-@\t\r` 及前导空白公式注入、`safeCompileRegex` 上限 128/64、`compileNodeTagRules` 预编译正则）；`Connections.tsx` 新增 `connections-export-csv-btn`、`connections-pause-btn` 与 `connections-paused-badge`；`Logs.tsx` 新增 `logs-regex-toggle`（`role="alert"` 内联校验）与 `logs-autoscroll-toggle`；`Proxies.tsx` 新增 `proxies-tags-btn` 管理弹窗（最多 16 条本地规则）、节点卡片标签胶囊与快捷标签筛选栏；补齐 Round 57 单测
+  > QA 验证：`cargo check --all-targets` 0 错 0 警告、`pnpm typecheck` 0 错、`pnpm test` **77/77**（含 Round 57）、`pnpm build` 2.45s
 
 - **第 87–88 轮（已通过 · P1 · `v0.7.1`）：Rust 规则命中模拟器 + Mihomo `/dns/query` 查询工作台**
   > 改动核心：`yaml_engine.rs` 新增 `RuleMatchQuery`/`RuleMatchResult` 与零 ReDoS 迭代通配符匹配 `simulate_rule_match`（覆盖 `DOMAIN`/`DOMAIN-SUFFIX`/`DOMAIN-KEYWORD`/`DOMAIN-WILDCARD`/`IP-CIDR`/`IP-CIDR6`/`PROCESS-NAME`/`PROCESS-PATH`/`DST-PORT`/`MATCH` 并统计跳过的动态规则）；`mihomo.rs` 新增 `DnsQueryAnswer`/`DnsQueryResponse`、`validate_dns_query_name`（1–253 ASCII 标签）、`validate_dns_qtype`（`A|AAAA|CNAME|TXT|MX|HTTPS` 白名单）及 5s/1 MiB 流式 `query_mihomo_dns`；`commands.rs`/`lib.rs` 注册 `simulate_rule_match_cmd`（合成生效运行时配置）与 `query_mihomo_dns_cmd`；新增独立组件 `RuleMatchSimulatorCard.tsx`（挂载 `Rules.tsx`）与 `DnsQueryWorkbenchCard.tsx`（挂载 `Toolbox.tsx`）及 `api.ts` mock 镜像

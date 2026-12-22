@@ -8,6 +8,7 @@ import {
   Loader2,
   Radar,
   Search,
+  Tag,
   UnfoldVertical,
   X,
   Zap
@@ -15,6 +16,17 @@ import {
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CollapseInput } from '../components/CollapseInput'
 import { FlagIcon, FlagText } from '../components/FlagIcon'
+import {
+  MAX_NODE_TAG_LABEL,
+  MAX_NODE_TAG_PATTERN,
+  MAX_NODE_TAG_RULES,
+  compileNodeTagRules,
+  loadNodeTagRules,
+  matchCompiledNodeTags,
+  safeCompileRegex,
+  saveNodeTagRules,
+  type NodeTagRule
+} from '../utils/powerFeatures'
 import { inferCountryCodeFromText } from '../utils/countryFlags'
 import {
   formatIpLocationFull,
@@ -171,6 +183,7 @@ export interface ProxyNodeCardProps {
   selectable: boolean
   testing: boolean
   density: 'compact' | 'standard' | 'comfortable'
+  customTags?: string[]
   preview?: boolean
   onRegisterRef?: (groupName: string, nodeName: string, el: HTMLDivElement | null) => void
   onSelect?: (group: string, node: string) => void
@@ -192,6 +205,7 @@ export const ProxyNodeCard = memo(function ProxyNodeCard({
   selectable,
   testing,
   density,
+  customTags,
   preview = false,
   onRegisterRef,
   onSelect,
@@ -548,6 +562,18 @@ export const ProxyNodeCard = memo(function ProxyNodeCard({
           </div>
         </div>
       )}
+      {customTags && customTags.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 pt-1" data-testid={`node-tags-${nodeName}`}>
+          {customTags.map((lbl) => (
+            <span
+              key={lbl}
+              className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] font-medium leading-none"
+            >
+              {lbl}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   )
 })
@@ -588,6 +614,17 @@ export function ProxiesPage() {
   const testNodeSilentRef = useRef<(nodeName: string, silent: boolean) => void>(() => undefined)
   const [studioOpenManual, setStudioOpenManual] = useState(false)
   const [autoFocusSearchGroup, setAutoFocusSearchGroup] = useState<string | null>(null)
+  const [nodeTagRules, setNodeTagRules] = useState<NodeTagRule[]>(() => loadNodeTagRules())
+  const [activeTagFilter, setActiveTagFilter] = useState<string | null>(null)
+  const [tagModalOpen, setTagModalOpen] = useState(false)
+  const [tagLabelDraft, setTagLabelDraft] = useState('')
+  const [tagPatternDraft, setTagPatternDraft] = useState('')
+  const [tagRuleError, setTagRuleError] = useState<string | null>(null)
+  const compiledTagRules = useMemo(() => compileNodeTagRules(nodeTagRules), [nodeTagRules])
+  const uniqueTagLabels = useMemo(
+    () => Array.from(new Set(nodeTagRules.map((r) => r.label))),
+    [nodeTagRules]
+  )
 
   const registerNodeRef = useCallback(
     (groupName: string, nodeName: string, el: HTMLDivElement | null) => {
@@ -915,6 +952,10 @@ export function ProxiesPage() {
         if (hideTimeout && effectiveDelay === 0) return false
         if (gq && !nodeName.toLowerCase().includes(gq)) return false
         if (q && !nodeName.toLowerCase().includes(q)) return false
+        if (activeTagFilter) {
+          const tags = matchCompiledNodeTags(nodeName, compiledTagRules)
+          if (!tags.includes(activeTagFilter)) return false
+        }
         return true
       })
       return {
@@ -930,7 +971,9 @@ export function ProxiesPage() {
     localDelays,
     hideTimeout,
     adv.proxySortMode,
-    adv.hiddenProxyNodes
+    adv.hiddenProxyNodes,
+    activeTagFilter,
+    compiledTagRules
   ])
 
   const curateGroup = useMemo(
@@ -1530,6 +1573,23 @@ export function ProxiesPage() {
             </button>
             <button
               type="button"
+              data-testid="proxies-tags-btn"
+              className={`sx-btn text-xs ${
+                activeTagFilter
+                  ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                  : ''
+              }`}
+              onClick={() => {
+                setTagRuleError(null)
+                setTagModalOpen(true)
+              }}
+              title="自定义正则节点标签规则"
+            >
+              <Tag className="w-3.5 h-3.5" />
+              <span>节点标签</span>
+            </button>
+            <button
+              type="button"
               data-testid="proxies-layout-studio-toggle"
               aria-pressed={showLayoutStudio}
               className={`sx-btn text-xs ${
@@ -1971,6 +2031,11 @@ export function ProxiesPage() {
                                 selectable={group.groupType.toLowerCase() === 'selector'}
                                 testing={!!testingNodes[nodeName]}
                                 density={adv.proxyCardDensity}
+                                customTags={
+                                  compiledTagRules.length > 0
+                                    ? matchCompiledNodeTags(nodeName, compiledTagRules)
+                                    : undefined
+                                }
                                 onRegisterRef={registerNodeRef}
                                 onSelect={stableSelectNode}
                                 onTest={stableTestNode}
@@ -1989,6 +2054,38 @@ export function ProxiesPage() {
           })
         )}
       </div>
+
+      {uniqueTagLabels.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="proxies-tag-filter-bar">
+          <button
+            type="button"
+            aria-pressed={activeTagFilter === null}
+            onClick={() => setActiveTagFilter(null)}
+            className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
+              activeTagFilter === null
+                ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
+                : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
+            }`}
+          >
+            全部标签
+          </button>
+          {uniqueTagLabels.map((lbl) => (
+            <button
+              key={lbl}
+              type="button"
+              aria-pressed={activeTagFilter === lbl}
+              onClick={() => setActiveTagFilter((cur) => (cur === lbl ? null : lbl))}
+              className={`text-[11px] px-2.5 py-0.5 rounded-full border cursor-pointer ${
+                activeTagFilter === lbl
+                  ? 'bg-[var(--brand-soft)] border-[var(--brand-line)] text-[var(--brand-text)] font-medium'
+                  : 'bg-[var(--surface-2)] border-[var(--line)] text-[var(--ink-2)]'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Per-group node curation modal */}
       <Modal
@@ -2074,6 +2171,130 @@ export function ProxiesPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Custom regex node tag rules modal */}
+      <Modal
+        open={tagModalOpen}
+        title="自定义正则节点标签"
+        subtitle={`最多 ${MAX_NODE_TAG_RULES} 条规则，标签 <= ${MAX_NODE_TAG_LABEL} 字符，正则 <= ${MAX_NODE_TAG_PATTERN} 字符（仅本地保存）`}
+        onClose={() => setTagModalOpen(false)}
+        widthClass="max-w-lg"
+      >
+        <div className="space-y-3" data-testid="proxies-tags-modal">
+          {tagRuleError && (
+            <div
+              role="alert"
+              data-testid="proxies-tag-error"
+              className="text-xs text-[var(--red-ink)] bg-[var(--red-bg)] px-3 py-2 rounded-lg"
+            >
+              {tagRuleError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-[120px_1fr_auto] gap-2">
+            <input
+              type="text"
+              data-testid="proxies-tag-label-input"
+              aria-label="标签名称"
+              maxLength={MAX_NODE_TAG_LABEL}
+              value={tagLabelDraft}
+              onChange={(e) => {
+                setTagLabelDraft(e.target.value)
+                if (tagRuleError) setTagRuleError(null)
+              }}
+              placeholder="标签，如 HK"
+              className="sx-input text-xs"
+            />
+            <input
+              type="text"
+              data-testid="proxies-tag-pattern-input"
+              aria-label="匹配正则表达式"
+              maxLength={MAX_NODE_TAG_PATTERN + 1}
+              value={tagPatternDraft}
+              onChange={(e) => {
+                setTagPatternDraft(e.target.value)
+                if (tagRuleError) setTagRuleError(null)
+              }}
+              placeholder="正则，如 香港|HK"
+              className="sx-input font-mono text-xs"
+            />
+            <button
+              type="button"
+              data-testid="proxies-tag-add-btn"
+              className="sx-btn sx-btn-primary text-xs"
+              onClick={() => {
+                const label = tagLabelDraft.trim()
+                const pattern = tagPatternDraft.trim()
+                if (!label || label.length > MAX_NODE_TAG_LABEL) {
+                  setTagRuleError(`标签名称长度必须为 1–${MAX_NODE_TAG_LABEL} 字符`)
+                  return
+                }
+                if (!pattern) {
+                  setTagRuleError('请输入匹配正则表达式')
+                  return
+                }
+                if (nodeTagRules.length >= MAX_NODE_TAG_RULES) {
+                  setTagRuleError(`最多支持 ${MAX_NODE_TAG_RULES} 条标签规则`)
+                  return
+                }
+                const check = safeCompileRegex(pattern, MAX_NODE_TAG_PATTERN)
+                if (check.error || !check.regex) {
+                  setTagRuleError(check.error ?? '正则表达式无效')
+                  return
+                }
+                const next: NodeTagRule[] = [
+                  ...nodeTagRules,
+                  { id: `tag-${Date.now().toString(36)}`, label, pattern }
+                ]
+                setNodeTagRules(next)
+                saveNodeTagRules(next)
+                setTagLabelDraft('')
+                setTagPatternDraft('')
+                setTagRuleError(null)
+              }}
+            >
+              添加
+            </button>
+          </div>
+          {nodeTagRules.length === 0 ? (
+            <div className="text-xs text-[var(--ink-2)] py-4 text-center">
+              暂无自定义标签规则
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {nodeTagRules.map((rule) => (
+                <div
+                  key={rule.id}
+                  className="sx-card-subtle px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--brand-soft)] text-[var(--brand-text)] font-medium shrink-0">
+                      {rule.label}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--ink-2)] truncate">
+                      /{rule.pattern}/i
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`删除标签规则 ${rule.label}`}
+                    className="sx-btn text-xs min-h-[26px] px-2 text-[var(--red-ink)]"
+                    onClick={() => {
+                      const next = nodeTagRules.filter((r) => r.id !== rule.id)
+                      setNodeTagRules(next)
+                      saveNodeTagRules(next)
+                      if (activeTagFilter === rule.label && !next.some((r) => r.label === rule.label)) {
+                        setActiveTagFilter(null)
+                      }
+                    }}
+                  >
+                    删除
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   )

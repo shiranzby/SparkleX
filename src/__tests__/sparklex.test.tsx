@@ -6826,4 +6826,86 @@ describe('SparkleX core UI & interactions', () => {
       useAppStore.setState({ settings: prevSettings })
     }
   })
+
+  it('Round 57: CSV formula neutralization, Connections pause/CSV, Logs safe regex & autoscroll lock, and Proxies regex node tags', async () => {
+    const {
+      NODE_TAG_RULES_KEY,
+      formatConnectionsCsv,
+      neutralizeCsvCell
+    } = await import('../utils/powerFeatures')
+    const { ConnectionsPage } = await import('../pages/Connections')
+    const { LogsPage } = await import('../pages/Logs')
+    const { ProxiesPage } = await import('../pages/Proxies')
+
+    // 1. Strict CSV formula-injection neutralization (incl. leading whitespace)
+    expect(neutralizeCsvCell('=CMD("calc")')).toBe('"\'=CMD(""calc"")"')
+    expect(neutralizeCsvCell('+1+1')).toBe('"\'+1+1"')
+    expect(neutralizeCsvCell('-10')).toBe('"\'-10"')
+    expect(neutralizeCsvCell('@SUM(A1)')).toBe('"\'@SUM(A1)"')
+    expect(neutralizeCsvCell('\tevil')).toBe('"\'\tevil"')
+    expect(neutralizeCsvCell('\revil')).toBe('"\'\revil"')
+    expect(neutralizeCsvCell('  =1+1')).toBe('"\'  =1+1"')
+    const csv = formatConnectionsCsv([
+      {
+        host: '=HYPERLINK("https://evil.test")',
+        process: 'app.exe',
+        ip: '192.0.2.1',
+        port: '443',
+        network: 'tcp',
+        rule: 'MATCH',
+        chain: 'PROXY',
+        uploadBytes: 12,
+        downloadBytes: 34,
+        durationSecs: 5
+      }
+    ])
+    expect(csv).toContain('"\'=HYPERLINK(""https://evil.test"")"')
+
+    const prevSettings = useAppStore.getState().settings
+    try {
+      localStorage.removeItem(NODE_TAG_RULES_KEY)
+      await useAppStore.getState().bootstrap()
+
+      // 2. ConnectionsPage pause toggle + CSV export button
+      const cv = render(<ConnectionsPage />)
+      const pauseBtn = await cv.findByTestId('connections-pause-btn')
+      expect(cv.getByTestId('connections-export-csv-btn')).toBeInTheDocument()
+      fireEvent.click(pauseBtn)
+      expect(await cv.findByTestId('connections-paused-badge')).toBeInTheDocument()
+      cv.unmount()
+
+      // 3. LogsPage safe regex toggle + invalid regex + >128 cap + autoscroll lock
+      const lv = render(<LogsPage />)
+      fireEvent.click(await lv.findByTestId('logs-regex-toggle'))
+      const logInput = lv.getByLabelText('过滤日志关键字')
+      fireEvent.change(logInput, { target: { value: '[unclosed' } })
+      expect(await lv.findByTestId('logs-regex-error')).toHaveAttribute('role', 'alert')
+      fireEvent.change(logInput, { target: { value: 'a'.repeat(129) } })
+      expect(await lv.findByTestId('logs-regex-error')).toHaveTextContent('128')
+      fireEvent.change(logInput, { target: { value: 'info|warn' } })
+      expect(lv.queryByTestId('logs-regex-error')).not.toBeInTheDocument()
+      const scrollBtn = lv.getByTestId('logs-autoscroll-toggle')
+      expect(scrollBtn).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(scrollBtn)
+      expect(scrollBtn).toHaveAttribute('aria-pressed', 'true')
+      lv.unmount()
+
+      // 4. ProxiesPage custom regex node tags modal
+      const pv = render(<ProxiesPage />)
+      fireEvent.click(await pv.findByTestId('proxies-tags-btn'))
+      expect(await screen.findByTestId('proxies-tags-modal')).toBeInTheDocument()
+      fireEvent.change(screen.getByTestId('proxies-tag-label-input'), { target: { value: 'HK' } })
+      fireEvent.change(screen.getByTestId('proxies-tag-pattern-input'), { target: { value: '[bad' } })
+      fireEvent.click(screen.getByTestId('proxies-tag-add-btn'))
+      expect(await screen.findByTestId('proxies-tag-error')).toHaveAttribute('role', 'alert')
+      fireEvent.change(screen.getByTestId('proxies-tag-pattern-input'), { target: { value: '香港|HK' } })
+      fireEvent.click(screen.getByTestId('proxies-tag-add-btn'))
+      expect(await screen.findByTestId('proxies-tag-filter-bar')).toHaveTextContent('HK')
+      fireEvent.keyDown(window, { key: 'Escape' })
+      pv.unmount()
+    } finally {
+      localStorage.removeItem(NODE_TAG_RULES_KEY)
+      useAppStore.setState({ settings: prevSettings })
+    }
+  })
 })

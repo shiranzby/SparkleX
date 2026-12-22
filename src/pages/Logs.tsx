@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { CSelect } from '../components/CSelect'
 import { SegmentedTabs } from '../components/SegmentedTabs'
+import { safeCompileRegex } from '../utils/powerFeatures'
 import { useDocumentVisible } from '../hooks/useDocumentVisible'
 import { api } from '../services/api'
 import { getCachedLogsSnapshot, setCachedLogsSnapshot } from '../services/runtimeWarmCache'
@@ -166,6 +167,8 @@ export function LogsPage() {
   )
   const [paused, setPaused] = useState(false)
   const [query, setQuery] = useState('')
+  const [regexMode, setRegexMode] = useState(false)
+  const [autoScrollLock, setAutoScrollLock] = useState(false)
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>('all')
   const [atTop, setAtTop] = useState(true)
   const [copied, setCopied] = useState(false)
@@ -250,15 +253,30 @@ export function LogsPage() {
     return counts
   }, [parsedEntries])
 
+  const compiledRegex = useMemo(
+    () => (regexMode ? safeCompileRegex(query, 128, 'i') : { regex: null, error: null }),
+    [regexMode, query]
+  )
+
   const filteredNewestFirst = useMemo(() => {
     const q = query.trim().toLowerCase()
     const matched = parsedEntries.filter((e) => {
       if (levelFilter !== 'all' && e.level !== levelFilter) return false
       if (!q) return true
+      if (regexMode) {
+        if (compiledRegex.error || !compiledRegex.regex) return false
+        return compiledRegex.regex.test(e.raw) || compiledRegex.regex.test(e.message)
+      }
       return e.raw.toLowerCase().includes(q) || e.message.toLowerCase().includes(q)
     })
     return matched.slice().reverse()
-  }, [parsedEntries, query, levelFilter])
+  }, [parsedEntries, query, levelFilter, regexMode, compiledRegex])
+
+  useEffect(() => {
+    if (!autoScrollLock && viewportRef.current && atTop) {
+      viewportRef.current.scrollTop = 0
+    }
+  }, [parsedEntries.length, autoScrollLock, atTop])
 
   const buildDiagnosticHeader = useCallback(() => {
     const lines = [
@@ -386,6 +404,20 @@ export function LogsPage() {
 
             <button
               type="button"
+              data-testid="logs-autoscroll-toggle"
+              aria-pressed={autoScrollLock}
+              onClick={() => setAutoScrollLock((v) => !v)}
+              className={`sx-btn-sm text-xs ${
+                autoScrollLock
+                  ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                  : ''
+              }`}
+            >
+              {autoScrollLock ? '滚动已锁定' : '跟随最新'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setPaused((p) => !p)}
               className="sx-btn-sm text-xs"
             >
@@ -415,9 +447,23 @@ export function LogsPage() {
               aria-label="过滤日志关键字"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="过滤日志关键字..."
+              placeholder={regexMode ? '输入正则表达式（<= 128 字符）...' : '过滤日志关键字...'}
               className="sx-input max-w-md text-sm"
             />
+            <button
+              type="button"
+              data-testid="logs-regex-toggle"
+              aria-pressed={regexMode}
+              onClick={() => setRegexMode((v) => !v)}
+              className={`sx-btn-sm text-xs font-mono shrink-0 ${
+                regexMode
+                  ? 'border-[var(--brand-line)] bg-[var(--brand-soft)] text-[var(--brand-text)]'
+                  : ''
+              }`}
+              title="切换安全正则表达式过滤（最长 128 字符）"
+            >
+              .*
+            </button>
             {query && (
               <button
                 type="button"
@@ -479,6 +525,16 @@ export function LogsPage() {
         {tab === 'core' && settings?.advanced?.logLevel === 'silent' && (
           <div className="px-3 py-2 rounded-[9px] bg-[var(--amber-bg)] text-[var(--amber-ink)] text-xs">
             当前内核日志等级为 silent，Mihomo 不会输出常规路由记录；可直接在上方「内核日志级别」切换为 info 或 debug。
+          </div>
+        )}
+
+        {regexMode && compiledRegex.error && (
+          <div
+            role="alert"
+            data-testid="logs-regex-error"
+            className="px-3 py-2 rounded-[9px] bg-[var(--red-bg)] text-[var(--red-ink)] text-xs"
+          >
+            {compiledRegex.error}
           </div>
         )}
 
